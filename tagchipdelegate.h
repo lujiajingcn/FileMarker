@@ -16,12 +16,18 @@
 #include <QStyledItemDelegate>
 #include <QVector>
 
+class QTreeView;
+
 class TagChipDelegate : public QStyledItemDelegate
 {
     Q_OBJECT
 
 public:
     explicit TagChipDelegate(QObject *parent = nullptr);
+
+    /** 告诉代理标签列所在的视图和列号：QTreeView 计算行高时传给 sizeHint 的宽度是 -1，
+     *  必须由此处拿到真实列宽才能算出正确的行数。 */
+    void setTagColumn(QTreeView *view, int column);
 
     void paint(QPainter *painter, const QStyleOptionViewItem &option, const QModelIndex &index) const override;
 
@@ -58,6 +64,8 @@ private:
     /** 标签本身需要的高度（不含行内上下留白）。 */
     static int chipHeight(const QStyleOptionViewItem &option);
 
+    QTreeView *m_tagView = nullptr;  // 用于查询标签列真实宽度
+    int        m_tagColumn = -1;
 };
 
 #endif // TAGCHIPDELEGATE_H

@@ -8,6 +8,7 @@
 #include <QPainter>
 #include <QStyle>
 #include <QStyleOptionViewItem>
+#include <QTreeView>
 
 namespace {
 
@@ -31,6 +32,12 @@ const int CHIP_PADDING_RIGHT = 6;
 TagChipDelegate::TagChipDelegate(QObject *parent)
     : QStyledItemDelegate(parent)
 {
+}
+
+void TagChipDelegate::setTagColumn(QTreeView *view, int column)
+{
+    m_tagView = view;
+    m_tagColumn = column;
 }
 
 
@@ -121,19 +128,27 @@ QVector<TagChipDelegate::Chip> TagChipDelegate::layoutChips(const QStyleOptionVi
 QSize TagChipDelegate::sizeHint(const QStyleOptionViewItem &option, const QModelIndex &index) const
 {
     const QSize defaultSize = QStyledItemDelegate::sizeHint(option, index);
-    const QStringList qLTags = Utility::splitLabels(index.data(Qt::DisplayRole).toString());
-    if (qLTags.isEmpty() || index.data(Qt::DisplayRole).toString().trimmed() == QStringLiteral("—"))
+    const QString sLabels = index.data(Qt::DisplayRole).toString();
+    const QStringList qLTags = Utility::splitLabels(sLabels);
+    if (qLTags.isEmpty() || sLabels.trimmed() == QStringLiteral("—"))
         return defaultSize;
 
-    // 用足够高的临时 rect 排版，才能拿到两行标签所需的真实高度。
+    // 关键：QTreeView 计算行高时会把 option.rect 的宽度设成 -1（Qt 源码里的性能 hack），
+    // 直接用它排版会永远算成"放不下"。这里从视图拿标签列的真实宽度。
+    int nWidth = option.rect.width();
+    if (m_tagView != nullptr && m_tagColumn >= 0)
+        nWidth = m_tagView->columnWidth(m_tagColumn);
+    if (nWidth <= 0)
+        return defaultSize;
+
+    // 用真实列宽 + 足够高的临时 rect 排版，才能算出实际占用的行数。
     QStyleOptionViewItem opt = option;
-    opt.rect.setHeight(CHIP_MAX_ROWS * (chipHeight(opt) + CHIP_ROW_GAP) + 8);
+    opt.rect = QRect(0, 0, nWidth, CHIP_MAX_ROWS * (chipHeight(opt) + CHIP_ROW_GAP) + 8);
     const QVector<Chip> chips = layoutChips(opt, qLTags, CHIP_MAX_ROWS);
     if (chips.isEmpty())
         return defaultSize;
 
-    const int nRows = chips.last().rcChip.top() >= opt.rect.top() + chipHeight(opt) + CHIP_ROW_GAP
-                      ? 2 : 1;
+    const int nRows = (chips.last().rcChip.top() > chips.first().rcChip.top()) ? 2 : 1;
     const int nNeed = nRows * chipHeight(opt) + (nRows - 1) * CHIP_ROW_GAP + 6;
     return QSize(defaultSize.width(), qMax(defaultSize.height(), nNeed));
 }
