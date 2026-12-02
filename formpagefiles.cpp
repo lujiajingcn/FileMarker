@@ -389,6 +389,11 @@ void FormPageFiles::initDetailFileList()
     // 标签列改成 chip 样式：每个标签一个带 ✕ 的小药丸，点 ✕ 单独删该标签
     m_tagChipDelegate = new TagChipDelegate(m_filesTree);
     m_filesTree->setItemDelegateForColumn(4, m_tagChipDelegate);
+    // 标签可能占两行：必须允许每行高度不同，并按列宽变化重新计算行高。
+    m_filesTree->setUniformRowHeights(false);
+    connect(m_filesTree->header(), &QHeaderView::sectionResized, this, [this]() {
+        m_filesTree->doItemsLayout();
+    });
     connect(m_tagChipDelegate, &TagChipDelegate::removeTagRequested,
             this, &FormPageFiles::onRemoveTagFromRow);
     m_filesTree->setEditTriggers(QAbstractItemView::NoEditTriggers);

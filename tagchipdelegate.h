@@ -25,6 +25,9 @@ public:
 
     void paint(QPainter *painter, const QStyleOptionViewItem &option, const QModelIndex &index) const override;
 
+    /** 列表视图按标签行数返回行高，避免两个以上标签被截断。 */
+    QSize sizeHint(const QStyleOptionViewItem &option, const QModelIndex &index) const override;
+
     bool editorEvent(QEvent *event, QAbstractItemModel *model,
                      const QStyleOptionViewItem &option, const QModelIndex &index) override;
 
@@ -45,10 +48,15 @@ private:
         QString sTag;
         QRect rcChip;    // 整个药丸
         QRect rcClose;   // 右侧 ✕ 的点击区域
+        bool  bMore = false;  // "+N" 提示，没有 ✕
     };
 
-    /** 按列宽把标签排成一行 chip；放不下的就不画（列宽有限） */
-    static QVector<Chip> layoutChips(const QStyleOptionViewItem &option, const QStringList &qLTags);
+    /** 按列宽把标签排成最多 nMaxRows 行；仍放不下的用 "+N" 汇总。 */
+    static QVector<Chip> layoutChips(const QStyleOptionViewItem &option,
+                                     const QStringList &qLTags, int nMaxRows);
+
+    /** 标签本身需要的高度（不含行内上下留白）。 */
+    static int chipHeight(const QStyleOptionViewItem &option);
 
 };
 
