@@ -108,6 +108,9 @@ public:
     // 刷新当前目录：既响应【刷新】按钮，也作为 FormFileBrowser::sendRefresh 信号的接收者
     void onBtnRefreshClicked();
 
+    /** AI 打标过程中单文件标签写盘后就地刷新这一行（不清整目录缓存、不重扫标签面板） */
+    void refreshAiTaggedFile(const QString &sFilePath);
+
     /**
      * 方案A：把"作用于文件列表"的命令放成本页面的命令条（地址栏上方）。
      * 传 nullptr 表示插入一个分隔符；这些 QAction 仍归主窗口所有（可同时挂在菜单里）。

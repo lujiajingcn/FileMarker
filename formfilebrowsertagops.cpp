@@ -64,7 +64,9 @@ void FormFileBrowser::invalidateAiEnvironment()
 void FormFileBrowser::onActionAddLabelByAITriggered()
 {
     setActionState(ADDTAGBYAI_START);
-    showProcessPage(RUNNINGTHREAD::AIADDTAG);
+    // 不再切到进度页：保持当前文件列表可见，进度改由主窗口状态栏常驻显示。
+    // 仍需记住线程类型，Esc（进度页注册的 WindowShortcut）才能停止 AI 任务。
+    m_thread = RUNNINGTHREAD::AIADDTAG;
 
     // 选中的文件优先；没有选文件才按选中的目录（含子目录）处理。
     // 注意这里用 getSelDirs(false)：不能用会回退"当前目录"的那个版本，
@@ -74,6 +76,7 @@ void FormFileBrowser::onActionAddLabelByAITriggered()
     if (qLSelFiles.isEmpty() && qLSelDirs.isEmpty()) {
         showFilesWidget();
         setActionState(ADDTAGBYAI_FINISH);
+        emit sendAiStatusMessage(QString());
         QMessageBox::information(this, tr("AI 自动生成标签"),
                                  tr("请先在文件列表里选中要处理的文件或文件夹。"));
         return;
@@ -152,6 +155,7 @@ void FormFileBrowser::onAiPrepareFinished(bool bOk, const QString &sError)
     showFilesWidget();
     setActionState(ADDTAGBYAI_FINISH);
     ui->pageProgressInfo->clear();
+    emit sendAiStatusMessage(QString());
     QMessageBox::warning(this, tr("AI 运行环境准备失败"),
                          sError + tr("\n\n也可以手动安装后重试：\n"
                                      "  pip install requests pypdf python-docx\n"
@@ -181,6 +185,7 @@ void FormFileBrowser::startAiTagging(const QStringList &qLFiles, const QStringLi
             [this](const QString &sFilePath) {
                 if (m_sqlOperation != nullptr)
                     m_sqlOperation->refreshCachedFile(sFilePath);   // 只刷新这个文件在缓存里的行
+                ui->pageFiles->refreshAiTaggedFile(sFilePath);      // 当前文件列表就地刷新这一行
             });
 
     // 线程结束后自动释放对象并把指针置空，避免反复创建导致对象泄漏以及悬空指针误用。
@@ -199,6 +204,7 @@ void FormFileBrowser::onRecvAddLabelByAIFinish(int nSucceeded, int nFailed, int 
     showFilesWidget();
     setActionState(ADDTAGBYAI_FINISH);
     ui->pageProgressInfo->clear();
+    emit sendAiStatusMessage(QString());   // 清掉常驻进度，下面改用 5 秒摘要
     // 一个都没成功且有错误：说明环境仍有问题，下次点 AI 时重新检查/安装
     if (nSucceeded == 0 && !sFirstError.isEmpty())
         m_aiEnvReady = false;

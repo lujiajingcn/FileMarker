@@ -663,6 +663,18 @@ QStringList FormPageFiles::getSelDirs(bool bFallbackToCurrent)
 /** F3 / Ctrl+Shift+F：把"查找条件"菜单弹在搜索按钮下方（键盘也能改条件）。 */
 
 
+/** AI 打标：每处理完一个文件就让它这一行的标签缓存失效并立即重绘。 */
+void FormPageFiles::refreshAiTaggedFile(const QString &sFilePath)
+{
+    if (sFilePath.isEmpty())
+        return;
+    m_modelFiles->clearTagCacheForFile(sFilePath);
+    if (m_filesTree != nullptr)
+        m_filesTree->viewport()->update();
+    if (m_filesList != nullptr)
+        m_filesList->viewport()->update();
+}
+
 /** 标签写盘后只刷新受影响的文件（不再整目录重读 ADS）。 */
 void FormPageFiles::refreshAfterTagChange(const QStringList &qLFilePaths)
 {

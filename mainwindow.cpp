@@ -267,6 +267,13 @@ MainWindow::MainWindow(QWidget *parent) :
     connect(ui->wFileBrowser, &FormFileBrowser::sendStatusMessage, this, [this](const QString &sMsg) {
         statusBar()->showMessage(sMsg, 5000);
     });
+    // AI 打标进度常驻状态栏（不切页面），空串表示清除；不会被 5 秒超时抹掉。
+    connect(ui->wFileBrowser, &FormFileBrowser::sendAiStatusMessage, this, [this](const QString &sMsg) {
+        if (sMsg.isEmpty())
+            statusBar()->clearMessage();
+        else
+            statusBar()->showMessage(sMsg);
+    });
 
     // 文件的标签被编辑后（对话框/内联编辑），把结果回传给【标签库】，触发"是否加入标签库"的询问
     // 标签串由英文逗号分隔，形如 照片,故宫,2025
@@ -444,7 +451,8 @@ void MainWindow::checkAIEnvironment()
                                     bImageModel ? tr("已安装") : tr("未安装"));
             }
             qLLines << tr("提示：点【AI自动生成标签】时，缺少的依赖 / Ollama / 模型会自动下载安装"
-                          "（进度和日志显示在进度页，可随时停止）；不支持的扩展名（视频/压缩包等）会直接跳过。");
+                          "（进度显示在底部状态栏，按 Esc 可随时停止）；标签会在当前文件列表中逐个更新；"
+                          "不支持的扩展名（视频/压缩包等）会直接跳过。");
         }
     }
 

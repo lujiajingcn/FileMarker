@@ -616,24 +616,30 @@ void FormPageProgressInfo::updateStatusLabel()
             const QString sText = tr("AI 环境准备：%1").arg(m_sAiStage);
             m_statusLabel->setText(sText);
             m_statusLabel->setToolTip(sText);
+            emit sendAiStatusMessage(sText);
             return;
         }
 
-        QString sText = tr("AI 打标：已处理 %1 个文件").arg(m_nAiDone);
+        const QString sCounter = tr("AI 打标：已处理 %1 个文件").arg(m_nAiDone);
+        QString sFullText = sCounter;
+        QString sShownText = sCounter;
         if (!m_sCurrentFile.isEmpty()) {
+            const QString sPrefix = tr(" · 当前：");
+            const QString sPath = QDir::toNativeSeparators(m_sCurrentFile);
+            sFullText += sPrefix + sPath;
+
+            // 进度页自己显示时按宽度省略；主窗口状态栏拿到的是完整文字。
             const QFontMetrics metrics(m_statusLabel->font());
-            const QString sPrefix = tr("    当前：");
             int nPathWidth = m_statusLabel->width();
             if (nPathWidth > 40)
                 nPathWidth = nPathWidth - metrics.boundingRect(sPrefix).width()
-                             - metrics.boundingRect(sText).width() - 16;
+                             - metrics.boundingRect(sCounter).width() - 16;
             nPathWidth = qBound(120, nPathWidth, 600);
-            sText += sPrefix
-                     + metrics.elidedText(QDir::toNativeSeparators(m_sCurrentFile),
-                                          Qt::ElideMiddle, nPathWidth);
+            sShownText += sPrefix + metrics.elidedText(sPath, Qt::ElideMiddle, nPathWidth);
         }
-        m_statusLabel->setText(sText);
-        m_statusLabel->setToolTip(sText);
+        m_statusLabel->setText(sShownText);
+        m_statusLabel->setToolTip(sFullText);
+        emit sendAiStatusMessage(sFullText);
         return;
     }
 

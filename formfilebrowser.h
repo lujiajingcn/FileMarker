@@ -83,6 +83,8 @@ signals:
     void sendDirAndLabels(QMap<QString, QSet<QString>> mapDirAndLabel);
     void sendClearDirLabels();
     void sendStatusMessage(const QString &sMsg);
+    /** AI 打标进度：主窗口状态栏常驻显示，空串表示清除。 */
+    void sendAiStatusMessage(const QString &sMsg);
     void sendLabels(const QString &sLabels);
     void sendLabelsGeneratedByAI(const QString &sLabels);
 

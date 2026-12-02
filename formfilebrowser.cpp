@@ -126,6 +126,9 @@ FormFileBrowser::FormFileBrowser(QWidget *parent) :
     connect(this, &FormFileBrowser::sendShowFilteredFiles, ui->pageFilteredFiles, &FormPageFilterdFiles::onShowFilteredFiles);
     connect(this, &FormFileBrowser::sendRefresh, ui->pageFiles, &FormPageFiles::onBtnRefreshClicked);
     connect(ui->pageProgressInfo, &FormPageProgressInfo::sendStop, this, &FormFileBrowser::onRecvStopSearch);
+    // AI 打标不切到进度页，进度文字转发给主窗口状态栏常驻显示。
+    connect(ui->pageProgressInfo, &FormPageProgressInfo::sendAiStatusMessage,
+            this, &FormFileBrowser::sendAiStatusMessage);
     // 遍历被中断后停在进度页显示总结，点【← 返回目录】才回文件列表
     connect(ui->pageProgressInfo, &FormPageProgressInfo::sendBackRequested, this, [this]() {
         showFilesWidget();

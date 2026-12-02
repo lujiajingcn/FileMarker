@@ -70,6 +70,8 @@ signals:
     void sendBackRequested();                 // 进度页上的【← 返回目录】被点击
     void sendStopDir(const QString &sPath);   // 只停止这个文件夹（及其子树）
     void sendSkipDir(const QString &sPath);   // 跳过这个文件夹（及其子树）
+    /** AI 环境准备/打标的进度文字，转给主窗口状态栏显示（不再切换页面）。 */
+    void sendAiStatusMessage(const QString &sText);
 
 public slots:
     void onRecvProgress(const QString &sProcessedFilePath);
