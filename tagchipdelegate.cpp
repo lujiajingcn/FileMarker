@@ -65,6 +65,23 @@ QVector<TagChipDelegate::Chip> TagChipDelegate::layoutChips(const QStyleOptionVi
                + CHIP_CLOSE_SIZE + CHIP_PADDING_RIGHT;
     };
 
+    // 列太窄，连一个完整 chip 都放不下：退化成"占满列宽的单个 chip"，
+    // 文字尾部省略、多个标签用 "+N" 提示总数（完整标签仍可从 tooltip 看）。
+    // 这样窄列下至少能看到一个可读的标签，而不是被裁掉的半截药丸。
+    const int nAvail = nRightLimit - nLeftBase;
+    if (nAvail >= 20 && !qLTags.isEmpty() && chipWidth(qLTags.first()) > nAvail) {
+        Chip chip;
+        chip.bCompact = true;
+        chip.sTag = qLTags.first();
+        if (qLTags.size() > 1)
+            chip.sTag += QStringLiteral(" +%1").arg(qLTags.size() - 1);
+        chip.rcChip = QRect(nLeftBase,
+                            option.rect.top() + (option.rect.height() - nChipHeight) / 2,
+                            nAvail, nChipHeight);
+        qLChips.append(chip);
+        return qLChips;
+    }
+
     // 先排好每行放哪些 chip（含末尾的 "+N"），再统一计算 y。
     struct Entry { QString text; int width; bool more; int row; int x; };
     QVector<Entry> entries;
@@ -194,16 +211,20 @@ void TagChipDelegate::paint(QPainter *painter, const QStyleOptionViewItem &optio
         painter->drawRoundedRect(QRectF(chip.rcChip).adjusted(0.5, 0.5, -0.5, -0.5),
                                  dRadius, dRadius);
 
-        // 标签文字
+        // 标签文字：紧凑模式下列宽有限，用省略号裁到可见宽度。
         const int nTextWidth = chip.rcChip.width() - CHIP_PADDING_LEFT - CHIP_PADDING_RIGHT
-                               - (chip.bMore ? 0 : CHIP_CLOSE_SIZE);
+                               - (!chip.bMore && !chip.bCompact ? CHIP_CLOSE_SIZE : 0);
         const QRect rcText(chip.rcChip.left() + CHIP_PADDING_LEFT, chip.rcChip.top(),
                            nTextWidth, chip.rcChip.height());
+        const QString sText = chip.bCompact
+                              ? painter->fontMetrics().elidedText(chip.sTag, Qt::ElideRight,
+                                                                  nTextWidth)
+                              : chip.sTag;
         painter->setPen(COLOR_CHIP_TEXT);
-        painter->drawText(rcText, Qt::AlignVCenter | Qt::AlignLeft, chip.sTag);
+        painter->drawText(rcText, Qt::AlignVCenter | Qt::AlignLeft, sText);
 
-        // "+N" 只是提示，没有 ✕；普通标签才画删除叉。
-        if (!chip.bMore) {
+        // "+N" / 窄列紧凑 chip 都不画 ✕（列太窄点不中）；普通标签才画删除叉。
+        if (!chip.bMore && !chip.bCompact) {
             painter->setPen(QPen(COLOR_CLOSE, 1.4));
             const QRectF rcClose = QRectF(chip.rcClose).adjusted(3.0, 3.0, -3.0, -3.0);
             painter->drawLine(rcClose.topLeft(), rcClose.bottomRight());

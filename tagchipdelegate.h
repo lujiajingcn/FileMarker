@@ -54,7 +54,8 @@ private:
         QString sTag;
         QRect rcChip;    // 整个药丸
         QRect rcClose;   // 右侧 ✕ 的点击区域
-        bool  bMore = false;  // "+N" 提示，没有 ✕
+        bool  bMore = false;    // "+N" 提示，没有 ✕
+        bool  bCompact = false; // 列太窄：单个 chip 占满列宽，文字省略
     };
 
     /** 按列宽把标签排成最多 nMaxRows 行；仍放不下的用 "+N" 汇总。 */
