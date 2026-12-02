@@ -106,6 +106,69 @@ static const ApiTemplate *findApiTemplate(const QString &sBase)
     return nullptr;
 }
 
+/**
+ * 本地 Ollama 模型模板。选一个系列即自动填好文本/视觉模型候选；
+ * 模型名均可手动修改（本地已 pull 的任意模型都能用）。
+ */
+struct OllamaTemplate {
+    QString     name;
+    QString     defaultText;
+    QString     defaultImage;
+    QStringList textModels;
+    QStringList imageModels;
+};
+
+static const QVector<OllamaTemplate> &ollamaTemplates()
+{
+    static const QVector<OllamaTemplate> list = {
+        { QStringLiteral("通义千问 Qwen2.5（推荐）"),
+          QStringLiteral("qwen2.5:7b"), QStringLiteral("qwen2.5vl:7b"),
+          { QStringLiteral("qwen2.5:7b"), QStringLiteral("qwen2.5:3b"),
+            QStringLiteral("qwen2.5:14b"), QStringLiteral("qwen2.5:32b") },
+          { QStringLiteral("qwen2.5vl:7b"), QStringLiteral("qwen2.5vl:3b"),
+            QStringLiteral("qwen2.5vl:32b") } },
+
+        { QStringLiteral("Qwen3 + Qwen2.5-VL"),
+          QStringLiteral("qwen3:8b"), QStringLiteral("qwen2.5vl:7b"),
+          { QStringLiteral("qwen3:8b"), QStringLiteral("qwen3:4b"),
+            QStringLiteral("qwen3:14b"), QStringLiteral("qwen3:30b") },
+          { QStringLiteral("qwen2.5vl:7b"), QStringLiteral("qwen2.5vl:3b"),
+            QStringLiteral("qwen2.5vl:32b") } },
+
+        { QStringLiteral("Llama 3.2"),
+          QStringLiteral("llama3.2:3b"), QStringLiteral("llama3.2-vision:11b"),
+          { QStringLiteral("llama3.2:3b"), QStringLiteral("llama3.2:1b") },
+          { QStringLiteral("llama3.2-vision:11b"), QStringLiteral("llama3.2-vision:90b") } },
+
+        { QStringLiteral("Gemma 3（文本与视觉同模型）"),
+          QStringLiteral("gemma3:4b"), QStringLiteral("gemma3:4b"),
+          { QStringLiteral("gemma3:1b"), QStringLiteral("gemma3:4b"),
+            QStringLiteral("gemma3:12b"), QStringLiteral("gemma3:27b") },
+          { QStringLiteral("gemma3:4b"), QStringLiteral("gemma3:12b"),
+            QStringLiteral("gemma3:27b") } },
+
+        { QStringLiteral("DeepSeek-R1 蒸馏 + Qwen2.5-VL"),
+          QStringLiteral("deepseek-r1:7b"), QStringLiteral("qwen2.5vl:7b"),
+          { QStringLiteral("deepseek-r1:7b"), QStringLiteral("deepseek-r1:8b"),
+            QStringLiteral("deepseek-r1:14b"), QStringLiteral("deepseek-r1:32b") },
+          { QStringLiteral("qwen2.5vl:7b"), QStringLiteral("qwen2.5vl:3b"),
+            QStringLiteral("qwen2.5vl:32b") } },
+    };
+    return list;
+}
+
+/** 按已保存的模型名反查模板；自定义模型找不到时回退到第一个模板。 */
+static int findOllamaTemplateIndex(const QString &sText, const QString &sImage)
+{
+    const QVector<OllamaTemplate> &list = ollamaTemplates();
+    for (int i = 0; i < list.size(); ++i) {
+        if (list.at(i).textModels.contains(sText, Qt::CaseInsensitive)
+            || list.at(i).imageModels.contains(sImage, Qt::CaseInsensitive))
+            return i;
+    }
+    return 0;
+}
+
 enum class ProbeState { Ok, Failed, Unavailable };
 
 /**
@@ -208,10 +271,22 @@ DlgAiSettings::DlgAiSettings(QWidget *parent)
     // ---------- 本地 Ollama ----------
     auto *ollamaBox = new QGroupBox(tr("本地 Ollama"), this);
     auto *ollamaForm = new QFormLayout(ollamaBox);
-    m_ollamaTextModel = new QLineEdit(ollamaBox);
-    m_ollamaTextModel->setPlaceholderText(QStringLiteral("qwen2.5:7b"));
-    m_ollamaImageModel = new QLineEdit(ollamaBox);
-    m_ollamaImageModel->setPlaceholderText(QStringLiteral("qwen2.5vl:7b"));
+    m_ollamaTemplate = new QComboBox(ollamaBox);
+    for (const OllamaTemplate &t : ollamaTemplates()) {
+        m_ollamaTemplate->addItem(t.name);
+        m_ollamaTemplate->setItemData(m_ollamaTemplate->count() - 1,
+                                      tr("文本：%1 / 视觉：%2").arg(t.defaultText, t.defaultImage),
+                                      Qt::ToolTipRole);
+    }
+    connect(m_ollamaTemplate, QOverload<int>::of(&QComboBox::activated),
+            this, &DlgAiSettings::applyOllamaTemplate);
+    m_ollamaTextModel = new QComboBox(ollamaBox);
+    m_ollamaTextModel->setEditable(true);
+    m_ollamaTextModel->setInsertPolicy(QComboBox::NoInsert);
+    m_ollamaImageModel = new QComboBox(ollamaBox);
+    m_ollamaImageModel->setEditable(true);
+    m_ollamaImageModel->setInsertPolicy(QComboBox::NoInsert);
+    ollamaForm->addRow(tr("模型模板："), m_ollamaTemplate);
     ollamaForm->addRow(tr("文本模型："), m_ollamaTextModel);
     ollamaForm->addRow(tr("视觉模型："), m_ollamaImageModel);
     mainLayout->addWidget(ollamaBox);
@@ -275,8 +350,8 @@ DlgAiSettings::DlgAiSettings(QWidget *parent)
     commonForm->addRow(tr("单文件超时："), m_timeout);
     mainLayout->addLayout(commonForm);
 
-    auto *hint = new QLabel(tr("提示：Base URL 下拉可直接选服务商模板，选中后自动填充文本/视觉模型；"
-                               "三个输入框都可手动修改，用于任意 OpenAI 兼容接口。\n"
+    auto *hint = new QLabel(tr("提示：本地 Ollama 选「模型模板」、云端选「Base URL」模板，都会自动填充文本/视觉模型；"
+                               "各模型框仍可手动修改（本地用已 pull 的模型名，云端用任意 OpenAI 兼容模型名）。\n"
                                "云端模式会上传【文本文件前 4000 个字符】和【图片（本地缩放到 1024 像素内后压缩）】；"
                                "视频、压缩包、电子书等不会被处理，也不会被上传。"),
                             this);
@@ -314,8 +389,8 @@ AiSettings DlgAiSettings::settings() const
     a.apiKey = m_apiKey->text();
     a.apiProxy = m_apiProxy->text().trimmed();
     a.timeoutSec = m_timeout->value();
-    a.ollamaTextModel = m_ollamaTextModel->text().trimmed();
-    a.ollamaImageModel = m_ollamaImageModel->text().trimmed();
+    a.ollamaTextModel = m_ollamaTextModel->currentText().trimmed();
+    a.ollamaImageModel = m_ollamaImageModel->currentText().trimmed();
     a.apiTextModel = m_apiTextModel->currentText().trimmed();
     a.apiImageModel = m_apiImageModel->currentText().trimmed();
     return a;
@@ -329,8 +404,17 @@ void DlgAiSettings::loadFrom(const AiSettings &a)
     m_apiKey->setText(a.apiKey);
     m_apiProxy->setText(a.apiProxy);
     m_timeout->setValue(a.timeoutSec);
-    m_ollamaTextModel->setText(a.ollamaTextModel);
-    m_ollamaImageModel->setText(a.ollamaImageModel);
+
+    // 本地 Ollama：按已保存的模型反查模板并回填候选，但保留用户自定义值。
+    const int nOllamaTpl = findOllamaTemplateIndex(a.ollamaTextModel, a.ollamaImageModel);
+    const OllamaTemplate &ot = ollamaTemplates().at(nOllamaTpl);
+    m_ollamaTemplate->setCurrentIndex(nOllamaTpl);
+    m_ollamaTextModel->clear();
+    m_ollamaTextModel->addItems(ot.textModels);
+    m_ollamaImageModel->clear();
+    m_ollamaImageModel->addItems(ot.imageModels);
+    m_ollamaTextModel->setCurrentText(a.ollamaTextModel);
+    m_ollamaImageModel->setCurrentText(a.ollamaImageModel);
 
     // 回填模板里的模型候选，但保留用户上次保存的值（即使它不在候选里）。
     const ApiTemplate *t = findApiTemplate(a.apiBase);
@@ -365,6 +449,22 @@ void DlgAiSettings::applyApiTemplate(int index)
     m_testResult->setStyleSheet(QStringLiteral("color:#666;"));
 }
 
+void DlgAiSettings::applyOllamaTemplate(int index)
+{
+    const QVector<OllamaTemplate> &list = ollamaTemplates();
+    if (index < 0 || index >= list.size())
+        return;
+    const OllamaTemplate &t = list.at(index);
+
+    const QSignalBlocker b1(m_ollamaTextModel), b2(m_ollamaImageModel);
+    m_ollamaTextModel->clear();
+    m_ollamaTextModel->addItems(t.textModels);
+    m_ollamaTextModel->setCurrentText(t.defaultText);
+    m_ollamaImageModel->clear();
+    m_ollamaImageModel->addItems(t.imageModels);
+    m_ollamaImageModel->setCurrentText(t.defaultImage);
+}
+
 void DlgAiSettings::updateProviderUi()
 {
     const bool bApi = m_rbApi->isChecked();
@@ -373,7 +473,8 @@ void DlgAiSettings::updateProviderUi()
         if (w != nullptr)
             w->setEnabled(bApi);
     }
-    for (QWidget *w : {static_cast<QWidget *>(m_ollamaTextModel),
+    for (QWidget *w : {static_cast<QWidget *>(m_ollamaTemplate),
+                       static_cast<QWidget *>(m_ollamaTextModel),
                        static_cast<QWidget *>(m_ollamaImageModel)}) {
         if (w != nullptr)
             w->setEnabled(!bApi);
@@ -392,7 +493,7 @@ bool DlgAiSettings::validate(QString *psError) const
             return false;
         }
     } else {
-        if (m_ollamaTextModel->text().trimmed().isEmpty()) {
+        if (m_ollamaTextModel->currentText().trimmed().isEmpty()) {
             *psError = tr("本地模式请填写文本模型名（默认 qwen2.5:7b）。");
             return false;
         }

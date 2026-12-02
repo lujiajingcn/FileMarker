@@ -31,14 +31,17 @@ private:
     void loadFrom(const AiSettings &a);
     void updateProviderUi();
     void applyApiTemplate(int index);
+    void applyOllamaTemplate(int index);
     void testConnection();
     bool validate(QString *psError) const;
 
     QRadioButton *m_rbOllama = nullptr;
     QRadioButton *m_rbApi = nullptr;
 
-    QLineEdit *m_ollamaTextModel = nullptr;
-    QLineEdit *m_ollamaImageModel = nullptr;
+    // 本地 Ollama：选模型模板自动填两个模型；两个模型框仍可手动改。
+    QComboBox *m_ollamaTemplate = nullptr;
+    QComboBox *m_ollamaTextModel = nullptr;
+    QComboBox *m_ollamaImageModel = nullptr;
 
     // 三者都是可编辑下拉框：既有模板可快速选，也能手动填写任意 OpenAI 兼容地址/模型。
     QComboBox *m_apiBase = nullptr;
