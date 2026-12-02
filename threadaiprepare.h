@@ -48,6 +48,11 @@ private:
     bool stepOllamaServe(const QString &sOllama, QString *psError);
     bool stepModels(const QString &sOllama, QString *psError);
 
+    /** 把本地 Ollama 的模型目录指向 E:\models（进程级 + 用户级持久），并创建目录。 */
+    bool ensureOllamaModelsDir();
+    /** 结束已在运行的 ollama 并以新环境重启，让 OLLAMA_MODELS 生效。 */
+    bool restartOllamaServer(const QString &sOllama, QString *psError);
+
     /** 运行一个命令，把输出逐行发成日志；nTimeoutMs<=0 表示不限时（大模型下载）。 */
     bool runTool(const QString &sProgram, const QStringList &args, int nTimeoutMs,
                  QString *psError, const QString &sStage = QString());
@@ -69,6 +74,7 @@ private:
     QElapsedTimer m_logTimer;      // 进度类日志的节流计时（最多每 250ms 一条）
     bool        m_bNeedTextModel = true;
     bool        m_bNeedImageModel = true;
+    bool        m_bModelsDirChanged = false;   // 本次是否改写了 OLLAMA_MODELS（需要重启服务）
     QString     m_sTextModel;
     QString     m_sImageModel;
     AiSettings  m_ai;              // 本次准备使用的服务端配置（本地 / 云端）

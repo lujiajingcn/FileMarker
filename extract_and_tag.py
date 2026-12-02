@@ -9,7 +9,7 @@ import time
 # pypdf / python-docx / Pillow / pytesseract 改成"用到才导入"：
 # 以前在文件开头就 import 全部，结果只要缺 Pillow，连纯 .txt 文件都跑不了。
 import requests
-from requests.exceptions import ConnectionError, Timeout
+from requests.exceptions import ConnectionError, Timeout, ProxyError, SSLError
 
 TEXT_EXTS = (".txt", ".csv", ".json", ".xml", ".log", ".md")
 PDF_EXTS = (".pdf",)
@@ -36,6 +36,17 @@ except ValueError:
     TIMEOUT = 120
 
 OLLAMA_URL = "http://localhost:11434"
+
+# 某些网络会拦截 SNI=api.deepseek.com 的 TLS 握手（现象：连接被 reset 10054）。
+# DeepSeek 官方域名 CNAME 到下面的 CloudFront 域名，其证书可正常校验；
+# 直连失败时改连该域名、Host 头仍保持 api.deepseek.com，即可绕过 SNI 拦截。
+DEEPSEEK_FALLBACK_HOST = "d3bbv8sr76az5s.cloudfront.net"
+
+# 本地 Ollama 的模型统一放 E:\models，避免占用 C 盘系统空间。
+# 与 C++ 端的 OLLAMA_MODELS_DIR 常量保持一致：C++ 端已通过进程环境传入时
+# setdefault 不覆盖；只有脚本被单独运行时才用这个默认值。
+# start_ollama_llm() 用 Popen 启动 serve 会继承本进程环境，因此该变量会生效。
+os.environ.setdefault("OLLAMA_MODELS", "E:\\models")
 
 
 class DependencyError(RuntimeError):
@@ -206,25 +217,80 @@ def _cloud_proxies():
     return None
 
 
+def _short_net_msg(e):
+    """只保留异常的关键一行，去掉 urllib3 冗长的堆栈前缀（不含请求头/Key）。"""
+    s = " ".join(str(e).split())
+    if len(s) > 220:
+        s = s[:220] + "…"
+    return s
+
+
+def _net_error_detail(e):
+    """把 requests 异常归类成可定位的中文说明，避免所有错误都报成「连接被重置」。"""
+    if isinstance(e, Timeout):
+        return ("请求超时（%s 秒）：%s。\n"
+                "可尝试：在【AI 打标设置】里增大单文件超时，或检查网络。" % (TIMEOUT, _cloud_host()))
+    if isinstance(e, ProxyError):
+        return ("代理连接失败：%s。\n"
+                "代理地址：%s。\n"
+                "可尝试：核对【AI 打标设置】里的代理是否可用；不需要代理时可留空。"
+                % (_short_net_msg(e), API_PROXY or "(未填写，使用环境变量)"))
+    if isinstance(e, SSLError):
+        return ("TLS/证书错误：%s。\n"
+                "常见原因：代理劫持 HTTPS、系统证书异常或网络拦截。\n"
+                "可尝试：换网络；或在【AI 打标设置】里填写正确的代理后重试。"
+                % _short_net_msg(e))
+    if isinstance(e, ConnectionError):
+        return ("连接不上服务器 %s：%s。\n"
+                "常见原因：网络或防火墙拦截、需要代理、或 DNS 被劫持。\n"
+                "可尝试：换一个网络（如手机热点）；或在【AI 打标设置】里填写代理后重试。"
+                % (_cloud_host(), _short_net_msg(e)))
+    return "%s：%s" % (type(e).__name__, _short_net_msg(e))
+
+
+def _fallback_post(url, payload):
+    """DeepSeek 专用备用线路：换 SNI 到官方 CNAME，Host 头仍是 api.deepseek.com。"""
+    try:
+        from urllib.parse import urlparse, urlunparse
+        u = urlparse(url)
+        host = u.hostname or ""
+        if host != "api.deepseek.com":
+            return None
+        fb_host = (os.environ.get("FM_AI_FALLBACK_HOST") or DEEPSEEK_FALLBACK_HOST).strip()
+        if not fb_host or fb_host == host:
+            return None
+        fb_url = urlunparse(u._replace(netloc=u.netloc.replace(host, fb_host, 1)))
+        headers = cloud_headers()
+        headers["Host"] = host   # 让 CDN 仍路由到 DeepSeek API
+        print("云端 API 直连失败，改用备用线路 %s（Host: %s）" % (fb_host, host), file=sys.stderr)
+        return requests.post(fb_url, json=payload, headers=headers,
+                             timeout=TIMEOUT, proxies=_cloud_proxies())
+    except Exception:
+        return None
+
+
 def _post_with_retry(url, payload):
-    """连接被重置这类瞬时错误重试一次；仍失败则给出可读原因。"""
+    """连接被重置这类瞬时错误重试一次；DeepSeek 再走备用线路；仍失败报真实原因。"""
     last = None
-    for attempt in range(2):
+    # 探测请求只发一次，避免「测试连接」等 2 个超时周期（界面会卡住）。
+    nAttempts = 1 if os.environ.get("FM_AI_PROBE") == "1" else 2
+    for attempt in range(nAttempts):
         try:
             return requests.post(url, json=payload, headers=cloud_headers(),
                                  timeout=TIMEOUT, proxies=_cloud_proxies())
-        except Timeout:
-            last = "timeout"
-        except ConnectionError as e:
-            last = str(e)
-        if attempt == 0:
+        except (Timeout, ConnectionError) as e:
+            last = e
+        if attempt + 1 < nAttempts:
             time.sleep(1.0)
-    if last == "timeout":
-        raise CloudApiError(f"请求超时（{TIMEOUT} 秒）：{_cloud_host()}")
-    raise CloudApiError(
-        "连接不上服务器 %s（连接被重置/中断）。\n"
-        "常见原因：网络或防火墙拦截、需要代理、或 DNS 被劫持。\n"
-        "可尝试：换一个网络（如手机热点）；或在【文件 → AI 打标设置…】里填写代理后重试。" % _cloud_host())
+
+    r = _fallback_post(url, payload)
+    if r is not None:
+        return r
+
+    msg = _net_error_detail(last)
+    if _cloud_host() == "api.deepseek.com":
+        msg += "\n备用线路（CloudFront CNAME）也未连通。"
+    raise CloudApiError(msg)
 
 
 def _cloud_request(payload):
@@ -328,9 +394,36 @@ def print_result(fp, tags=None, error=None):
     print(json.dumps(data))
 
 
+def probe_cloud():
+    """【测试连接】专用：走与实际打标完全相同的云端请求路径，只发 1 个 token。"""
+    if PROVIDER != "api":
+        return {"ok": False, "error": "当前不是云端 API 模式"}
+    if not API_BASE:
+        return {"ok": False, "error": "未配置 Base URL"}
+    if not TEXT_MODEL:
+        return {"ok": False, "error": "未配置文本模型"}
+    payload = {
+        "model": TEXT_MODEL,
+        "temperature": 0,
+        "max_tokens": 1,
+        "messages": [{"role": "user", "content": "ping"}],
+    }
+    try:
+        _cloud_request(payload)
+        return {"ok": True, "host": _cloud_host()}
+    except CloudApiError as e:
+        return {"ok": False, "error": str(e)}
+    except Exception as e:
+        return {"ok": False, "error": "探测失败：%s：%s" % (type(e).__name__, _short_net_msg(e))}
+
+
 def main():
     ollama_proc = None
     try:
+        if len(sys.argv) >= 2 and sys.argv[1] == "--probe":
+            print(json.dumps(probe_cloud(), ensure_ascii=False))
+            return
+
         if len(sys.argv) < 2:
             print(json.dumps({"error": "缺少文件路径参数"}))
             return

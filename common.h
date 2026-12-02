@@ -31,6 +31,11 @@ extern QString g_sAppDir;
 
 #define LABEL_NAME_AI "AI自动生成的标签"
 
+// 本地 Ollama 模型统一存放到 E 盘，避免占用 C 盘系统空间。
+// ollama serve 进程读取环境变量 OLLAMA_MODELS 决定模型落盘目录；
+// 未设置时默认落到 %USERPROFILE%\.ollama\models（C 盘）。
+#define OLLAMA_MODELS_DIR "E:/models"
+
 // 「当前目录标签」面板一次最多统计多少个文件：超过这个数只统计前 N 个，
 // 并在状态栏提示用户。扫描是分片跑的（每片 15ms），所以这个值只影响
 // "面板数据多久齐全/多完整"，不影响界面响应 —— 可以放心调大。

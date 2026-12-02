@@ -1,5 +1,8 @@
 #include "dlgaisettings.h"
 
+#include "utility.h"
+
+#include <QCoreApplication>
 #include <QCheckBox>
 #include <QDialogButtonBox>
 #include <QEventLoop>
@@ -12,6 +15,8 @@
 #include <QLineEdit>
 #include <QMessageBox>
 #include <QNetworkAccessManager>
+#include <QProcess>
+#include <QProcessEnvironment>
 #include <QNetworkReply>
 #include <QNetworkRequest>
 #include <QPushButton>
@@ -32,6 +37,86 @@ QString shortReply(const QByteArray &body)
     if (s.size() > 200)
         s = s.left(200) + QStringLiteral("…");
     return s;
+}
+
+enum class ProbeState { Ok, Failed, Unavailable };
+
+/**
+ * 用 extract_and_tag.py 的 --probe 模式验证云端 API。
+ * 这样【测试连接】与实际打标共用同一套 requests / 代理 / TLS 路径，
+ * 避免以前「Qt 测试 200，但 Python 打标连不上」的假阳性。
+ */
+static ProbeState probeWithScript(const QString &sBase, const QString &sKey,
+                                  const QString &sProxy, const QString &sModel,
+                                  int nTimeout, QString *psDetail, QString *psError)
+{
+    const QString sScript = Utility::aiScriptPath();
+    if (sScript.isEmpty()) {
+        *psError = QCoreApplication::translate("DlgAiSettings", "找不到 extract_and_tag.py");
+        return ProbeState::Unavailable;
+    }
+
+    QProcessEnvironment env = QProcessEnvironment::systemEnvironment();
+    env.remove(QStringLiteral("PYTHONHOME"));
+    env.remove(QStringLiteral("PYTHONPATH"));
+    env.insert(QStringLiteral("FM_AI_PROVIDER"), QStringLiteral("api"));
+    env.insert(QStringLiteral("FM_AI_API_BASE"), sBase);
+    env.insert(QStringLiteral("FM_AI_API_KEY"), sKey);
+    env.insert(QStringLiteral("FM_AI_TEXT_MODEL"), sModel);
+    // 探测只发 1 个 token：把单次等待压到 5~30 秒，避免对话框长时间假死。
+    env.insert(QStringLiteral("FM_AI_TIMEOUT"), QString::number(qBound(5, nTimeout, 30)));
+    env.insert(QStringLiteral("FM_AI_PROBE"), QStringLiteral("1"));
+    if (!sProxy.isEmpty())
+        env.insert(QStringLiteral("FM_AI_API_PROXY"), sProxy);
+    else
+        env.remove(QStringLiteral("FM_AI_API_PROXY"));
+
+    static const QStringList interpreters = { QStringLiteral("python"),
+                                              QStringLiteral("python3"),
+                                              QStringLiteral("py") };
+    for (const QString &prog : interpreters) {
+        QProcess proc;
+        proc.setProcessEnvironment(env);
+        proc.start(prog, QStringList() << sScript << QStringLiteral("--probe"));
+        if (!proc.waitForStarted(3000)) {
+            proc.close();
+            continue;
+        }
+
+        QEventLoop loop;
+        QTimer timer;
+        timer.setSingleShot(true);
+        QObject::connect(&proc, &QProcess::finished, &loop, &QEventLoop::quit);
+        QObject::connect(&timer, &QTimer::timeout, &loop, &QEventLoop::quit);
+        timer.start(45000);
+        loop.exec();
+        if (proc.state() != QProcess::NotRunning) {
+            proc.kill();
+            proc.waitForFinished(1000);
+            *psError = QCoreApplication::translate("DlgAiSettings", "探测超时（45 秒）");
+            return ProbeState::Failed;
+        }
+
+        const QByteArray out = proc.readAllStandardOutput();
+        QJsonParseError perr;
+        const QJsonDocument doc = QJsonDocument::fromJson(out, &perr);
+        if (perr.error != QJsonParseError::NoError || !doc.isObject()) {
+            // 这个解释器可能缺 requests / 输出被别的库污染，换下一个解释器再试。
+            continue;
+        }
+        const QJsonObject obj = doc.object();
+        if (obj.value(QStringLiteral("ok")).toBool(false)) {
+            *psDetail = QCoreApplication::translate("DlgAiSettings", "连接成功（HTTP 200，打标脚本实测 · %1）")
+                            .arg(obj.value(QStringLiteral("host")).toString());
+            return ProbeState::Ok;
+        }
+        const QString sMsg = obj.value(QStringLiteral("error")).toString();
+        *psError = sMsg.isEmpty() ? QCoreApplication::translate("DlgAiSettings", "探测失败（脚本未返回原因）") : sMsg;
+        return ProbeState::Failed;   // 脚本已明确报错，不要再换解释器掩盖问题
+    }
+
+    *psError = QCoreApplication::translate("DlgAiSettings", "未找到可用的 Python 解释器（python / python3 / py）");
+    return ProbeState::Unavailable;
 }
 
 }   // namespace
@@ -218,6 +303,23 @@ void DlgAiSettings::testConnection()
 
     m_testResult->setText(tr("正在测试…"));
     m_testResult->setStyleSheet(QStringLiteral("color:#666;"));
+
+    // 先用打标脚本自身探测：与实际打标完全同一条路径（requests / 代理 / TLS）。
+    // 只有在脚本不可用时才回退到 Qt 原生探测，避免「Qt 测通但打标失败」的假阳性。
+    QString sDetail, sProbeError;
+    switch (probeWithScript(sBase, m_apiKey->text(), m_apiProxy->text().trimmed(),
+                            sModel, m_timeout->value(), &sDetail, &sProbeError)) {
+    case ProbeState::Ok:
+        m_testResult->setText(sDetail);
+        m_testResult->setStyleSheet(QStringLiteral("color:#1a7f37;"));
+        return;
+    case ProbeState::Failed:
+        m_testResult->setText(sProbeError);
+        m_testResult->setStyleSheet(QStringLiteral("color:#b42318;"));
+        return;
+    case ProbeState::Unavailable:
+        break;
+    }
 
     QNetworkAccessManager nam;
     const QString sProxy = m_apiProxy->text().trimmed();

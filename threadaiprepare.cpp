@@ -7,11 +7,18 @@
 #include <QElapsedTimer>
 #include <QProcess>
 #include <QRegularExpression>
+#include <QSettings>
 #include <QStandardPaths>
 #include <QTcpSocket>
 #include <QThread>
 
+#ifdef Q_OS_WIN
+#include <windows.h>
+#endif
+
 #include <atomic>
+
+#include "common.h"
 
 namespace {
 
@@ -418,15 +425,119 @@ bool ThreadAIPrepare::stepOllama(QString *psOllama, QString *psError)
     return true;
 }
 
+bool ThreadAIPrepare::ensureOllamaModelsDir()
+{
+    // ollama pull 只是客户端请求；真正把模型写到磁盘的是 ollama serve 进程，
+    // 它启动时读环境变量 OLLAMA_MODELS 决定落盘目录（默认 C:\Users\<用户>\.ollama\models）。
+    // 这里把目录固定到 E:\models：
+    //   1) 进程级 qputenv —— 本次由本程序启动的 ollama serve / python 子进程立刻继承；
+    //   2) 用户级持久变量 —— 以后用户手动/托盘启动 Ollama 也不会再落回 C 盘；
+    //   3) 广播 WM_SETTINGCHANGE —— 让已运行的资源管理器等进程刷新环境。
+    const QString sDir = QDir::fromNativeSeparators(QString::fromLatin1(OLLAMA_MODELS_DIR));
+    const QString sNative = QDir::toNativeSeparators(sDir);
+
+    if (!QDir().mkpath(sDir)) {
+        log(tr("无法创建模型目录 %1（请检查 E 盘是否可写）").arg(sNative));
+        return false;
+    }
+
+    qputenv("OLLAMA_MODELS", sDir.toLocal8Bit());
+
+    bool bConfigChanged = false;
+#ifdef Q_OS_WIN
+    {
+        QSettings reg(QStringLiteral("HKEY_CURRENT_USER\\Environment"), QSettings::NativeFormat);
+        const QString sOld = reg.value(QStringLiteral("OLLAMA_MODELS"), QString()).toString();
+        if (sOld.compare(sNative, Qt::CaseInsensitive) != 0) {
+            reg.setValue(QStringLiteral("OLLAMA_MODELS"), sNative);
+            reg.sync();
+            bConfigChanged = true;
+            SendMessageTimeoutW(HWND_BROADCAST, WM_SETTINGCHANGE, 0,
+                                reinterpret_cast<LPARAM>(L"Environment"),
+                                SMTO_ABORTIFHUNG, 2000, nullptr);
+            log(tr("已把 OLLAMA_MODELS 设为用户环境变量：%1").arg(sNative));
+        }
+    }
+#endif
+    log(tr("Ollama 模型保存目录：%1").arg(sNative));
+    m_bModelsDirChanged = bConfigChanged;
+    return true;
+}
+
+bool ThreadAIPrepare::restartOllamaServer(const QString &sOllama, QString *psError)
+{
+    log(tr("Ollama 服务已在运行，正在重启以应用新的模型目录…"));
+
+#ifdef Q_OS_WIN
+    // 只结束 serve 进程；托盘程序 ollama app.exe 不在这里强杀，
+    // 避免把用户常驻的托盘一起干掉。杀掉 serve 后由下面用正确环境重新拉起。
+    QProcess killer;
+    killer.start(QStringLiteral("taskkill"),
+                 QStringList() << QStringLiteral("/F") << QStringLiteral("/IM")
+                               << QStringLiteral("ollama.exe"));
+    killer.waitForFinished(15000);
+#else
+    QProcess killer;
+    killer.start(QStringLiteral("pkill"), QStringList() << QStringLiteral("-f")
+                                                        << QStringLiteral("ollama serve"));
+    killer.waitForFinished(15000);
+#endif
+
+    // 等端口释放
+    for (int i = 0; i < 20 && serverUp(); ++i)
+        QThread::msleep(200);
+    if (serverUp()) {
+        if (psError)
+            *psError = tr("无法停止旧的 Ollama 服务，请在托盘退出 Ollama 后重试");
+        return false;
+    }
+
+    log(tr("正在后台启动 ollama serve（模型目录：%1）…")
+            .arg(QDir::toNativeSeparators(QString::fromLatin1(OLLAMA_MODELS_DIR))));
+    QProcess::startDetached(sOllama, QStringList() << QStringLiteral("serve"));
+
+    for (int nWait = 0; nWait < 90; ++nWait) {
+        if (m_bStop) {
+            if (psError)
+                *psError = tr("已取消");
+            return false;
+        }
+        QThread::msleep(1000);
+        if (serverUp()) {
+            log(tr("Ollama 服务已就绪"));
+            return true;
+        }
+        if (nWait > 0 && nWait % 10 == 0)
+            log(tr("……仍在等待 Ollama 服务启动（%1 秒）").arg(nWait));
+    }
+    if (psError)
+        *psError = tr("Ollama 服务启动超时，请手动运行 ollama serve 后重试");
+    return false;
+}
+
 bool ThreadAIPrepare::stepOllamaServe(const QString &sOllama, QString *psError)
 {
     emit sendStage(tr("检查 Ollama 服务…"));
+
+    // 本地 Ollama 模式：先把模型目录固定到 E:\models（进程级 + 用户级持久）。
+    if (!ensureOllamaModelsDir()) {
+        if (psError)
+            *psError = tr("无法设置 Ollama 模型目录，请检查 E 盘是否可写");
+        return false;
+    }
+
     if (serverUp()) {
+        // 已在运行的服务可能仍带着旧的 OLLAMA_MODELS（指向 C 盘）。
+        // 只有当我们刚改过配置时才需要重启，避免每次打标都打断服务。
+        if (m_bModelsDirChanged) {
+            return restartOllamaServer(sOllama, psError);
+        }
         log(tr("Ollama 服务已在运行"));
         return true;
     }
 
-    log(tr("Ollama 服务没有运行，正在后台启动 ollama serve…"));
+    log(tr("Ollama 服务没有运行，正在后台启动 ollama serve（模型目录：%1）…")
+            .arg(QDir::toNativeSeparators(QString::fromLatin1(OLLAMA_MODELS_DIR))));
     QProcess::startDetached(sOllama, QStringList() << QStringLiteral("serve"));
 
     for (int nWait = 0; nWait < 90; ++nWait) {
