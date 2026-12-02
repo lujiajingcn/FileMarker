@@ -143,6 +143,9 @@ FormFileBrowser::FormFileBrowser(QWidget *parent) :
             [](const QString &sPath) { TraverseDirectory::requestSkipPath(sPath); });
 
     connect(ui->pageFiles, &FormPageFiles::sendLabels, this, &FormFileBrowser::onRecvLabels);
+    // 已经写盘后的通知：只同步搜索缓存和标签库，不能再触发 onRecvLabels 的写盘/清缓存链路
+    connect(ui->pageFiles, &FormPageFiles::sendLabelsSynced,
+            this, &FormFileBrowser::onLabelsSynced);
 
     // 标签一变，结果页的芯片和"是否还匹配条件"就地刷新（不必等重新搜索）
     connect(ui->pageFiles, &FormPageFiles::sendTagsChanged,

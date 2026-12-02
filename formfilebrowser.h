@@ -108,6 +108,9 @@ public slots:
 
     void onRecvSelLabels(const QStringList &qLSelLabels);
 
+    /** 文件页已写盘后的轻量同步：只刷新搜索缓存/标签库面板，不写盘、不动撤销点、不清标签缓存 */
+    void onLabelsSynced(const QString &sFilePath, const QString &sLabels);
+
     /** 来自【标签库】的分组（每组 = 选中标签 + 它的全部子标签），搜索时组内 OR、组间按设置的逻辑 */
     void onRecvLabelGroups(const QList<QSet<QString>> &qLLabelGroups);
 

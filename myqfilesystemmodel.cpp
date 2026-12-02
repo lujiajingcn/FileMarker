@@ -199,6 +199,15 @@ void MyQFileSystemModel::onTagLoaded(const QString &sFilePath, const QStringList
     const QModelIndex base = index(sFilePath);
     if (!base.isValid())
         return;
+
+    // 缩略图视图（QListView IconMode）只显示第 0 列，它的 delegate 是通过
+    // sibling(row, 4) 读取标签来画 chip 的。只通知第 4 列时 QListView 不会重绘
+    // （visualRect 对非 modelColumn 返回无效矩形），缓存回填的标签就一直画不出来，
+    // 要等鼠标移动触发整屏重绘才出现。补发第 0 列通知让缩略图立即自愈。
+    const QModelIndex nameIndex = index(base.row(), 0, base.parent());
+    if (nameIndex.isValid())
+        emit dataChanged(nameIndex, nameIndex, QVector<int>() << Qt::ToolTipRole);
+
     const QModelIndex tagIndex = index(base.row(), 4, base.parent());
     if (tagIndex.isValid())
         emit dataChanged(tagIndex, tagIndex, QVector<int>() << Qt::DisplayRole << Qt::ToolTipRole);

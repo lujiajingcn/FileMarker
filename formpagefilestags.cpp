@@ -147,7 +147,8 @@ void FormPageFiles::editTagsForPaths(const QStringList &qLFilePaths)
                                      .arg(sFilePath));
             continue;
         }
-        emit sendLabels(sFilePath, qLLabels.join(","));
+        // 上面已经写盘并失效缓存：这里只做轻量同步，避免再写盘 + 清空整目录标签缓存
+        emit sendLabelsSynced(sFilePath, qLLabels.join(","));
         qLChanged << sFilePath;
     }
 
@@ -291,7 +292,7 @@ void FormPageFiles::onEditTag(const QModelIndex &index)
         return;
     }
 
-    emit sendLabels(sFilePath, qLLabels.join(","));
+    emit sendLabelsSynced(sFilePath, qLLabels.join(","));
 }
 
 void FormPageFiles::onRemoveTagFromRow(const QModelIndex &index, const QString &sTag)
@@ -325,9 +326,11 @@ void FormPageFiles::onRemoveTagFromRow(const QModelIndex &index, const QString &
         return;
     }
 
-    // 让右侧面板和结果页同步：发最新标签串（空串表示已无标签）
+    // 让右侧面板和结果页同步：发最新标签串（空串表示已无标签）。
+    // 用 sendLabelsSynced 而不是 sendLabels：后者会被当成"写盘请求"，
+    // 触发 sendRefresh → clearTagCache() 清空整目录缓存，缩略图所有标签会一起消失。
     const QStringList qLRemain = ADSOperation::listADSTagsInOrder(sFilePath);
-    emit sendLabels(sFilePath, qLRemain.join(","));
+    emit sendLabelsSynced(sFilePath, qLRemain.join(","));
 }
 
 void FormPageFiles::renameFile(const QModelIndex &index)

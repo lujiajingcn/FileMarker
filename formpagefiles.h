@@ -83,6 +83,14 @@ signals:
 
     void sendLabels(const QString &sFilePath, const QString &sLabels);
 
+    /**
+     * 标签已由本页写盘后的"通知"信号（区别于 sendLabels 的"写盘请求"语义）。
+     * 只让外层刷新搜索缓存 / 标签库面板；绝不能走 onRecvLabels 再写一次盘并触发
+     * sendRefresh → clearTagCache()，那会把整个目录的标签缓存清空，
+     * 缩略图里所有 chip 一起消失（直到鼠标移动触发重绘才回来）。
+     */
+    void sendLabelsSynced(const QString &sFilePath, const QString &sLabels);
+
     // 当前目录直接子文件里出现的标签集合（进入目录/刷新后立即发送，供【当前目录标签】面板显示）
     void sendDirLabels(const QString &sDir, const QSet<QString> &labels);
 

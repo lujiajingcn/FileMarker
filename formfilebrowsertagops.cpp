@@ -486,6 +486,26 @@ void FormFileBrowser::onRecvLabels(const QString &sFilePath, const QString &sLab
         emit sendLabels(sNormalizedLabels);
 }
 
+/**
+ * 文件页已经自己把标签写盘后发出的通知。
+ * 这里只做两件"同步"的事：搜索缓存失效、把标签集合告诉标签库面板。
+ * 千万不要复用 onRecvLabels：它会再写一次盘、再记一次撤销点，
+ * 并通过 sendRefresh → onBtnRefreshClicked → clearTagCache() 清空整目录标签缓存，
+ * 导致缩略图视图里所有文件的标签同时消失。
+ */
+void FormFileBrowser::onLabelsSynced(const QString &sFilePath, const QString &sLabels)
+{
+    if (sFilePath.isEmpty())
+        return;
+
+    if (m_sqlOperation != nullptr)
+        m_sqlOperation->refreshCachedFile(sFilePath);
+
+    // 只把非空标签转发给【标签管理】面板；删除到空时不需要同步
+    if (!sLabels.trimmed().isEmpty())
+        emit sendLabels(sLabels);
+}
+
 // 设置菜单和工具栏中动作的状态（可用/不可用）
 void FormFileBrowser::setActionState(OPERATION op)
 {
