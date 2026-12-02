@@ -293,7 +293,7 @@ def _post_with_retry(url, payload):
     raise CloudApiError(msg)
 
 
-def _cloud_request(payload):
+def _cloud_request(payload, _empty_retried=False):
     if not API_BASE:
         raise CloudApiError("云端模式未配置 Base URL（请在【AI 打标设置】里填写）")
 
@@ -317,7 +317,30 @@ def _cloud_request(payload):
 
     try:
         data = r.json()
-        return data["choices"][0]["message"]["content"]
+        choice = data["choices"][0]
+        msg = choice.get("message") or {}
+        content = (msg.get("content") or "").strip()
+
+        # 推理模型（如 deepseek-flash）会把 token 全花在 reasoning_content 上，
+        # 导致 content 为空且 finish_reason=length，最后被误判为「模型未给出标签」。
+        # 检测到这种情况时提高 max_tokens 自动重试一次；普通模型不会触发。
+        if not content and not _empty_retried:
+            if msg.get("reasoning_content") or choice.get("finish_reason") == "length":
+                payload2 = dict(payload)
+                cur = int(payload2.get("max_tokens") or 64)
+                payload2["max_tokens"] = 1024 if cur < 256 else min(max(cur * 8, 1024), 4096)
+                print("模型输出为空（推理耗尽 token），以 max_tokens=%s 重试" % payload2["max_tokens"],
+                      file=sys.stderr)
+                return _cloud_request(payload2, True)
+
+        if not content:
+            raise CloudApiError(
+                "模型没有给出可见标签（finish_reason=%s）。\n"
+                "若是推理模型耗尽了 token，可换用非推理模型（如 deepseek-chat）"
+                "或支持视觉的模型。" % choice.get("finish_reason"))
+        return content
+    except CloudApiError:
+        raise
     except Exception:
         raise CloudApiError("服务端返回格式无法识别（不是 OpenAI 兼容格式）")
 
