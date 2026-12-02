@@ -5,6 +5,7 @@
 
 #include "aisettings.h"
 
+class QComboBox;
 class QLineEdit;
 class QLabel;
 class QRadioButton;
@@ -29,6 +30,7 @@ public:
 private:
     void loadFrom(const AiSettings &a);
     void updateProviderUi();
+    void applyApiTemplate(int index);
     void testConnection();
     bool validate(QString *psError) const;
 
@@ -38,11 +40,12 @@ private:
     QLineEdit *m_ollamaTextModel = nullptr;
     QLineEdit *m_ollamaImageModel = nullptr;
 
-    QLineEdit *m_apiBase = nullptr;
-    QLineEdit *m_apiKey = nullptr;
-    QLineEdit *m_apiProxy = nullptr;
-    QLineEdit *m_apiTextModel = nullptr;
-    QLineEdit *m_apiImageModel = nullptr;
+    // 三者都是可编辑下拉框：既有模板可快速选，也能手动填写任意 OpenAI 兼容地址/模型。
+    QComboBox *m_apiBase = nullptr;
+    QLineEdit  *m_apiKey = nullptr;
+    QLineEdit  *m_apiProxy = nullptr;
+    QComboBox *m_apiTextModel = nullptr;
+    QComboBox *m_apiImageModel = nullptr;
 
     QSpinBox  *m_timeout = nullptr;
     QLabel    *m_testResult = nullptr;

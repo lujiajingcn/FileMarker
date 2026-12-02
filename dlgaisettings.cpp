@@ -4,6 +4,7 @@
 
 #include <QCoreApplication>
 #include <QCheckBox>
+#include <QComboBox>
 #include <QDialogButtonBox>
 #include <QEventLoop>
 #include <QFormLayout>
@@ -24,7 +25,9 @@
 #include <QSpinBox>
 #include <QTimer>
 #include <QNetworkProxy>
+#include <QSignalBlocker>
 #include <QVBoxLayout>
+#include <QVector>
 
 #include <utility>
 
@@ -37,6 +40,70 @@ QString shortReply(const QByteArray &body)
     if (s.size() > 200)
         s = s.left(200) + QStringLiteral("…");
     return s;
+}
+
+/**
+ * 云端服务商模板。模型列表只是常用建议，均可手动修改；
+ * 列表之外的模型只要服务端兼容 OpenAI 协议也能用。
+ */
+struct ApiTemplate {
+    QString     name;
+    QString     base;
+    QString     defaultText;
+    QString     defaultImage;
+    QStringList textModels;
+    QStringList imageModels;
+};
+
+static const QVector<ApiTemplate> &apiTemplates()
+{
+    static const QVector<ApiTemplate> list = {
+        { QStringLiteral("DeepSeek"), QStringLiteral("https://api.deepseek.com/v1"),
+          QStringLiteral("deepseek-chat"), QStringLiteral("deepseek-flash"),
+          { QStringLiteral("deepseek-chat"), QStringLiteral("deepseek-reasoner"),
+            QStringLiteral("deepseek-flash") },
+          { QStringLiteral("deepseek-flash") } },
+
+        { QStringLiteral("阿里云百炼（通义千问）"),
+          QStringLiteral("https://dashscope.aliyuncs.com/compatible-mode/v1"),
+          QStringLiteral("qwen-plus"), QStringLiteral("qwen-vl-max"),
+          { QStringLiteral("qwen-plus"), QStringLiteral("qwen-turbo"), QStringLiteral("qwen-max") },
+          { QStringLiteral("qwen-vl-max"), QStringLiteral("qwen-vl-plus") } },
+
+        { QStringLiteral("智谱 GLM"), QStringLiteral("https://open.bigmodel.cn/api/paas/v4"),
+          QStringLiteral("glm-4-flash"), QStringLiteral("glm-4v-flash"),
+          { QStringLiteral("glm-4-flash"), QStringLiteral("glm-4-plus") },
+          { QStringLiteral("glm-4v-flash"), QStringLiteral("glm-4v-plus") } },
+
+        { QStringLiteral("硅基流动 SiliconFlow"), QStringLiteral("https://api.siliconflow.cn/v1"),
+          QStringLiteral("Qwen/Qwen2.5-7B-Instruct"),
+          QStringLiteral("Qwen/Qwen2.5-VL-7B-Instruct"),
+          { QStringLiteral("Qwen/Qwen2.5-7B-Instruct"), QStringLiteral("deepseek-ai/DeepSeek-V3") },
+          { QStringLiteral("Qwen/Qwen2.5-VL-7B-Instruct") } },
+
+        { QStringLiteral("OpenAI"), QStringLiteral("https://api.openai.com/v1"),
+          QStringLiteral("gpt-4o-mini"), QStringLiteral("gpt-4o-mini"),
+          { QStringLiteral("gpt-4o-mini"), QStringLiteral("gpt-4o") },
+          { QStringLiteral("gpt-4o-mini"), QStringLiteral("gpt-4o") } },
+
+        { QStringLiteral("本地 LM Studio"), QStringLiteral("http://localhost:1234/v1"),
+          QString(), QString(),
+          QStringList(), QStringList() },
+    };
+    return list;
+}
+
+/** 按 Base URL 反查模板；手动填写的地址找不到时返回 nullptr。 */
+static const ApiTemplate *findApiTemplate(const QString &sBase)
+{
+    QString s = sBase.trimmed();
+    while (s.endsWith(QLatin1Char('/')))
+        s.chop(1);
+    for (const ApiTemplate &t : apiTemplates()) {
+        if (t.base.compare(s, Qt::CaseInsensitive) == 0)
+            return &t;
+    }
+    return nullptr;
 }
 
 enum class ProbeState { Ok, Failed, Unavailable };
@@ -152,8 +219,15 @@ DlgAiSettings::DlgAiSettings(QWidget *parent)
     // ---------- 云端 API ----------
     auto *apiBox = new QGroupBox(tr("云端 API（OpenAI 兼容）"), this);
     auto *apiForm = new QFormLayout(apiBox);
-    m_apiBase = new QLineEdit(apiBox);
-    m_apiBase->setPlaceholderText(QStringLiteral("https://api.deepseek.com/v1"));
+    m_apiBase = new QComboBox(apiBox);
+    m_apiBase->setEditable(true);
+    m_apiBase->setInsertPolicy(QComboBox::NoInsert);
+    for (const ApiTemplate &t : apiTemplates()) {
+        m_apiBase->addItem(t.base);
+        m_apiBase->setItemData(m_apiBase->count() - 1, t.name, Qt::ToolTipRole);
+    }
+    connect(m_apiBase, QOverload<int>::of(&QComboBox::activated),
+            this, &DlgAiSettings::applyApiTemplate);
     m_apiKey = new QLineEdit(apiBox);
     m_apiKey->setEchoMode(QLineEdit::Password);
     m_apiKey->setPlaceholderText(tr("sk-…（本地 LM Studio 可留空）"));
@@ -168,10 +242,12 @@ DlgAiSettings::DlgAiSettings(QWidget *parent)
     keyLayout->setContentsMargins(0, 0, 0, 0);
     keyLayout->addWidget(m_apiKey, 1);
     keyLayout->addWidget(showKey);
-    m_apiTextModel = new QLineEdit(apiBox);
-    m_apiTextModel->setPlaceholderText(QStringLiteral("deepseek-chat / qwen-plus / glm-4-flash …"));
-    m_apiImageModel = new QLineEdit(apiBox);
-    m_apiImageModel->setPlaceholderText(tr("视觉模型（可留空；图片打标需要）：qwen-vl-max / glm-4v …"));
+    m_apiTextModel = new QComboBox(apiBox);
+    m_apiTextModel->setEditable(true);
+    m_apiTextModel->setInsertPolicy(QComboBox::NoInsert);
+    m_apiImageModel = new QComboBox(apiBox);
+    m_apiImageModel->setEditable(true);
+    m_apiImageModel->setInsertPolicy(QComboBox::NoInsert);
     apiForm->addRow(tr("Base URL："), m_apiBase);
     apiForm->addRow(tr("API Key："), keyRow);
     apiForm->addRow(tr("代理："), m_apiProxy);
@@ -199,7 +275,9 @@ DlgAiSettings::DlgAiSettings(QWidget *parent)
     commonForm->addRow(tr("单文件超时："), m_timeout);
     mainLayout->addLayout(commonForm);
 
-    auto *hint = new QLabel(tr("提示：云端模式会上传【文本文件前 4000 个字符】和【图片（本地缩放到 1024 像素内后压缩）】；"
+    auto *hint = new QLabel(tr("提示：Base URL 下拉可直接选服务商模板，选中后自动填充文本/视觉模型；"
+                               "三个输入框都可手动修改，用于任意 OpenAI 兼容接口。\n"
+                               "云端模式会上传【文本文件前 4000 个字符】和【图片（本地缩放到 1024 像素内后压缩）】；"
                                "视频、压缩包、电子书等不会被处理，也不会被上传。"),
                             this);
     hint->setWordWrap(true);
@@ -230,7 +308,7 @@ AiSettings DlgAiSettings::settings() const
 {
     AiSettings a = m_loaded;
     a.provider = m_rbApi->isChecked() ? QStringLiteral("api") : QStringLiteral("ollama");
-    a.apiBase = m_apiBase->text().trimmed();
+    a.apiBase = m_apiBase->currentText().trimmed();
     while (a.apiBase.endsWith(QLatin1Char('/')))
         a.apiBase.chop(1);
     a.apiKey = m_apiKey->text();
@@ -238,8 +316,8 @@ AiSettings DlgAiSettings::settings() const
     a.timeoutSec = m_timeout->value();
     a.ollamaTextModel = m_ollamaTextModel->text().trimmed();
     a.ollamaImageModel = m_ollamaImageModel->text().trimmed();
-    a.apiTextModel = m_apiTextModel->text().trimmed();
-    a.apiImageModel = m_apiImageModel->text().trimmed();
+    a.apiTextModel = m_apiTextModel->currentText().trimmed();
+    a.apiImageModel = m_apiImageModel->currentText().trimmed();
     return a;
 }
 
@@ -247,14 +325,44 @@ void DlgAiSettings::loadFrom(const AiSettings &a)
 {
     m_loaded = a;
     (a.isApi() ? m_rbApi : m_rbOllama)->setChecked(true);
-    m_apiBase->setText(a.apiBase);
+    m_apiBase->setCurrentText(a.apiBase);
     m_apiKey->setText(a.apiKey);
     m_apiProxy->setText(a.apiProxy);
     m_timeout->setValue(a.timeoutSec);
     m_ollamaTextModel->setText(a.ollamaTextModel);
     m_ollamaImageModel->setText(a.ollamaImageModel);
-    m_apiTextModel->setText(a.apiTextModel);
-    m_apiImageModel->setText(a.apiImageModel);
+
+    // 回填模板里的模型候选，但保留用户上次保存的值（即使它不在候选里）。
+    const ApiTemplate *t = findApiTemplate(a.apiBase);
+    m_apiTextModel->clear();
+    m_apiImageModel->clear();
+    if (t != nullptr) {
+        m_apiTextModel->addItems(t->textModels);
+        m_apiImageModel->addItems(t->imageModels);
+    }
+    m_apiTextModel->setCurrentText(a.apiTextModel);
+    m_apiImageModel->setCurrentText(a.apiImageModel);
+}
+
+void DlgAiSettings::applyApiTemplate(int index)
+{
+    const QVector<ApiTemplate> &list = apiTemplates();
+    if (index < 0 || index >= list.size())
+        return;
+    const ApiTemplate &t = list.at(index);
+
+    // 只响应下拉选择（activated），程序化回填不触发；这里仍加信号阻塞防止递归。
+    const QSignalBlocker b1(m_apiBase), b2(m_apiTextModel), b3(m_apiImageModel);
+    m_apiBase->setCurrentText(t.base);
+    m_apiTextModel->clear();
+    m_apiTextModel->addItems(t.textModels);
+    m_apiTextModel->setCurrentText(t.defaultText);
+    m_apiImageModel->clear();
+    m_apiImageModel->addItems(t.imageModels);
+    m_apiImageModel->setCurrentText(t.defaultImage);
+
+    m_testResult->setText(tr("已选模板：%1（模型仍可手动修改）").arg(t.name));
+    m_testResult->setStyleSheet(QStringLiteral("color:#666;"));
 }
 
 void DlgAiSettings::updateProviderUi()
@@ -275,11 +383,11 @@ void DlgAiSettings::updateProviderUi()
 bool DlgAiSettings::validate(QString *psError) const
 {
     if (m_rbApi->isChecked()) {
-        if (m_apiBase->text().trimmed().isEmpty()) {
+        if (m_apiBase->currentText().trimmed().isEmpty()) {
             *psError = tr("云端模式请填写 Base URL（例如 https://api.deepseek.com/v1）。");
             return false;
         }
-        if (m_apiTextModel->text().trimmed().isEmpty()) {
+        if (m_apiTextModel->currentText().trimmed().isEmpty()) {
             *psError = tr("云端模式请填写文本模型名（例如 deepseek-chat）。");
             return false;
         }
@@ -294,8 +402,8 @@ bool DlgAiSettings::validate(QString *psError) const
 
 void DlgAiSettings::testConnection()
 {
-    const QString sBase = m_apiBase->text().trimmed();
-    const QString sModel = m_apiTextModel->text().trimmed();
+    const QString sBase = m_apiBase->currentText().trimmed();
+    const QString sModel = m_apiTextModel->currentText().trimmed();
     if (sBase.isEmpty() || sModel.isEmpty()) {
         m_testResult->setText(tr("请先填写 Base URL 和文本模型"));
         return;
