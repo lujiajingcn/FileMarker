@@ -97,6 +97,14 @@ void FormPageFiles::rememberPath(const QString &sPath)
     ui->lookInCombo->setCurrentIndex(-1);
     ui->lookInCombo->setEditText(sClean);
     ui->lookInCombo->blockSignals(false);
+
+    // 同步给地址栏：进入编辑态时展开的历史下拉要用最新列表（原生分隔符，和资源管理器一致）
+    if (m_breadcrumb != nullptr) {
+        QStringList qLNative;
+        for (const QString &sDir : m_recentDirs)
+            qLNative << QDir::toNativeSeparators(sDir);
+        m_breadcrumb->setRecentDirs(qLNative);
+    }
 }
 
 void FormPageFiles::loadRecentDirs()
@@ -118,6 +126,14 @@ void FormPageFiles::loadRecentDirs()
     ui->lookInCombo->addItems(m_recentDirs);
     ui->lookInCombo->setCurrentIndex(-1);
     ui->lookInCombo->blockSignals(false);
+
+    // 同步给地址栏的历史下拉（构造期 loadRecentDirs 时 m_breadcrumb 已创建）
+    if (m_breadcrumb != nullptr) {
+        QStringList qLNative;
+        for (const QString &sDir : m_recentDirs)
+            qLNative << QDir::toNativeSeparators(sDir);
+        m_breadcrumb->setRecentDirs(qLNative);
+    }
 }
 
 void FormPageFiles::saveRecentDirs() const
@@ -254,52 +270,6 @@ void FormPageFiles::onForwardButtonClicked()
     refreshAddressBar();
     updateToolButtons();  // 导航栈变化后直接更新按钮
     updateDirLabelsPanel(sDir);
-}
-
-/** 弹出前重建"后退/前进"的历史菜单：最近的排在最上面。 */
-void FormPageFiles::rebuildHistoryMenu(QMenu *menu, bool back)
-{
-    menu->clear();
-    const QStack<QString> &stack = back ? m_skBackward : m_skForward;
-    if (stack.isEmpty()) {
-        menu->addAction(tr("（暂无历史）"))->setEnabled(false);
-        return;
-    }
-
-    // 栈底是最早的，菜单里要从最近往最早排，所以倒着遍历
-    for (int i = stack.count() - 1; i >= 0; --i) {
-        const QString sPath = stack.at(i).isEmpty() ? FmPageUtil::myComputerName() : stack.at(i);
-        QAction *action = menu->addAction(QDir::toNativeSeparators(sPath));
-        connect(action, &QAction::triggered, this, [this, back, i]() { jumpInHistory(back, i); });
-    }
-}
-
-/** 在历史里一次退/进多步：targetIndex 是目标项在栈里的下标（0 = 栈底）。 */
-void FormPageFiles::jumpInHistory(bool back, int targetIndex)
-{
-    QStack<QString> &from = back ? m_skBackward : m_skForward;
-    QStack<QString> &to = back ? m_skForward : m_skBackward;
-    if (targetIndex < 0 || targetIndex >= from.count())
-        return;
-
-    QString sTarget;
-    while (!from.isEmpty()) {
-        const int topIndex = from.count() - 1;
-        sTarget = from.pop();
-        if (topIndex == targetIndex)
-            break;
-        // 中间略过的层级按顺序放进另一侧，便于再走回来
-        to.push_back(sTarget);
-    }
-    to.push_back(m_curDir);
-
-    if (sTarget.isEmpty())
-        sTarget = FmPageUtil::myComputerName();
-    bothSetRootIndex(m_modelFiles->index(sTarget));
-    m_curDir = sTarget;
-    refreshAddressBar();
-    updateToolButtons();
-    updateDirLabelsPanel(sTarget);
 }
 
 void FormPageFiles::onToParentButtonClicked()

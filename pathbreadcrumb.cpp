@@ -7,6 +7,7 @@
 #include <QMouseEvent>
 #include <QContextMenuEvent>
 #include <QKeyEvent>
+#include <QCompleter>
 #include <QDir>
 #include <QFileInfo>
 #include <QFontMetrics>
@@ -14,7 +15,9 @@
 #include <QLineEdit>
 #include <QMenu>
 #include <QResizeEvent>
+#include <QStringListModel>
 #include <QToolButton>
+#include <QListView>
 
 #ifdef Q_OS_WIN
 #include <windows.h>
@@ -41,7 +44,12 @@ QString makeStyleSheet()
         "QToolButton#bcSeparator { color: #8a8a8a; padding: 2px 0px; min-width: 10px; }"
         "QToolButton#bcSeparator:hover { background: transparent; }"
         // 输入模式由外层白底负责边框，这里的输入框不要再画一层
-        "QLineEdit { border: none; background: transparent; padding: 0px 4px; }");
+        "QLineEdit { border: none; background: transparent; padding: 0px 4px; }"
+        // 历史下拉：宽度与地址栏一致，item 高度接近资源管理器，选中行浅蓝高亮
+        "QListView#bcRecentPopup { border: 1px solid #d8d8d8; background: #ffffff;"
+        "  padding: 2px 0px; }"
+        "QListView#bcRecentPopup::item { padding: 5px 6px; color: #1a1a1a; }"
+        "QListView#bcRecentPopup::item:selected { background: #cce4ff; color: #1a1a1a; }");
 }
 
 }   // namespace
@@ -50,6 +58,8 @@ PathBreadcrumb::PathBreadcrumb(QWidget *parent)
     : QWidget(parent),
       m_layout(new QHBoxLayout(this)),
       m_edit(new QLineEdit(this)),
+      m_completer(new QCompleter(this)),
+      m_completerModel(new QStringListModel(this)),
       m_overflowButton(nullptr),
       m_editing(false),
       m_minHeightBackup(0)
@@ -65,11 +75,31 @@ PathBreadcrumb::PathBreadcrumb(QWidget *parent)
     m_edit->installEventFilter(this);
     connect(m_edit, &QLineEdit::returnPressed, this, [this]() { leaveEditMode(true); });
 
+    // 历史目录下拉：绑定到输入框，输入即过滤；点选某项直接导航到该目录。
+    // 用 QCompleter 而不是模态 QMenu，才能在"编辑路径的同时"看到历史列表（Windows 同款）。
+    m_completer->setModel(m_completerModel);
+    m_completer->setCaseSensitivity(Qt::CaseInsensitive);
+    m_completer->setFilterMode(Qt::MatchContains);
+    m_completer->setCompletionMode(QCompleter::UnfilteredPopupCompletion);
+    m_edit->setCompleter(m_completer);
+    if (auto *popup = qobject_cast<QListView *>(m_completer->popup())) {
+        popup->setObjectName(QStringLiteral("bcRecentPopup"));
+        // 下拉宽度与地址栏一致（资源管理器就是这么宽），不必贴着文字
+        popup->setMinimumWidth(minimumWidth());
+    }
+    connect(m_completer,
+            qOverload<const QString &>(&QCompleter::activated),
+            this, [this](const QString &sPath) {
+                // 从下拉选中：先收起输入框恢复面包屑，再让外层导航（避免双重提交）
+                leaveEditMode(false);
+                emit editCommitted(sPath);
+            });
+
     setAttribute(Qt::WA_StyledBackground, true);   // 自定义 QWidget 要显式打开才会画样式表背景
     setStyleSheet(makeStyleSheet());
     setContextMenuPolicy(Qt::DefaultContextMenu);
     setCursor(Qt::ArrowCursor);
-    setToolTip(tr("点击空白处可直接输入路径；右键查看最近访问过的目录"));
+    setToolTip(tr("点击地址栏可直接输入路径并查看最近访问过的目录"));
 }
 
 QString PathBreadcrumb::elided(const QString &text, int maxWidth, const QFont &font)
@@ -196,7 +226,8 @@ void PathBreadcrumb::rebuild()
         ++index;
     }
 
-    // 后面留白：点这里进入输入模式（资源管理器就是点地址栏空白处变可编辑）
+    // 后面留白：点这里进入输入模式（资源管理器就是点地址栏空白处变可编辑）。
+    // 不再放 ▾ 按钮——Windows 11 地址栏没有下拉图标，点进编辑态时自动展开历史下拉。
     m_layout->addStretch(1);
 
     relayoutSegments();
@@ -321,6 +352,13 @@ void PathBreadcrumb::enterEditMode()
     m_edit->raise();
     m_edit->setFocus(Qt::OtherFocusReason);
     m_edit->selectAll();
+
+    // 关键：进入编辑态就展开历史下拉（和资源管理器一致，不必再点 ▾）。
+    // UnfilteredPopupCompletion 保证即使当前文本是全选的旧路径，仍显示全部历史项；
+    // 用户一输入，QCompleter 的 inline completion 还是会给建议。
+    m_completer->setCompletionPrefix(QString());
+    m_completer->popup()->setMinimumWidth(m_edit->width());
+    m_completer->complete();
 }
 
 void PathBreadcrumb::leaveEditMode(bool commit)
@@ -329,6 +367,7 @@ void PathBreadcrumb::leaveEditMode(bool commit)
         return;
     m_editing = false;
     const QString sText = m_edit->text().trimmed();
+    m_completer->popup()->hide();
     m_edit->setVisible(false);
     rebuild();
     setMinimumHeight(m_minHeightBackup);
@@ -352,8 +391,14 @@ void PathBreadcrumb::mouseDoubleClickEvent(QMouseEvent *event)
 
 void PathBreadcrumb::contextMenuEvent(QContextMenuEvent *event)
 {
-    emit recentDirsRequested(event->globalPos());
+    // 右键地址栏：和左键点空白处一样进编辑态、展开历史下拉（不再有单独的 ▾ 菜单）
+    enterEditMode();
     event->accept();
+}
+
+void PathBreadcrumb::setRecentDirs(const QStringList &dirs)
+{
+    m_completerModel->setStringList(dirs);
 }
 
 bool PathBreadcrumb::eventFilter(QObject *watched, QEvent *event)

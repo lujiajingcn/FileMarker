@@ -23,6 +23,8 @@
 #include <QCursor>
 #include <QDir>
 #include <QFileInfo>
+#include <QPoint>
+#include <QRect>
 #include <QHeaderView>
 #include <QProcess>
 #include <QMessageBox>
@@ -172,21 +174,8 @@ FormPageFiles::FormPageFiles(QWidget *parent) :
     connect(ui->backButton, &QToolButton::clicked, this, &FormPageFiles::onBackButtonClicked);
     connect(ui->forwardButton, &QToolButton::clicked, this, &FormPageFiles::onForwardButtonClicked);
 
-    // 后退/前进按钮带历史下拉：点按钮右侧的小箭头（或按住不放）能看到走过的目录，
-    // 直接点某一项就跳过去（资源管理器同款）。菜单在弹出前按当前栈重建。
-    auto *backHistoryMenu = new QMenu(ui->backButton);
-    ui->backButton->setMenu(backHistoryMenu);
-    ui->backButton->setPopupMode(QToolButton::MenuButtonPopup);
-    connect(backHistoryMenu, &QMenu::aboutToShow, this, [this, backHistoryMenu]() {
-        rebuildHistoryMenu(backHistoryMenu, true);
-    });
-
-    auto *forwardHistoryMenu = new QMenu(ui->forwardButton);
-    ui->forwardButton->setMenu(forwardHistoryMenu);
-    ui->forwardButton->setPopupMode(QToolButton::MenuButtonPopup);
-    connect(forwardHistoryMenu, &QMenu::aboutToShow, this, [this, forwardHistoryMenu]() {
-        rebuildHistoryMenu(forwardHistoryMenu, false);
-    });
+    // 后退/前进按钮保持纯按钮：不再挂历史下拉。历史目录统一收进地址栏末尾的 ▾，
+    // 与 Windows 资源管理器一致（导航按钮只有箭头，历史全在地址栏）。
     connect(ui->toParentButton, &QToolButton::clicked, this, &FormPageFiles::onToParentButtonClicked);
     connect(ui->btnRefresh, &QToolButton::clicked, this, &FormPageFiles::onBtnRefreshClicked);
 
@@ -287,8 +276,8 @@ FormPageFiles::FormPageFiles(QWidget *parent) :
     addAction(m_actionSearchMenu);
 
     // 地址栏：资源管理器风格的路径面包屑（我的电脑 › 盘符 › 目录…，点哪段跳哪层）。
-    // 原来的 QComboBox 换成 PathBreadcrumb；历史记录仍然由 rememberPath() 维护，
-    // 通过面包屑末尾的 ▾ 按钮或右键弹出。
+    // 原来的 QComboBox 换成 PathBreadcrumb；历史记录仍由 rememberPath() 维护，
+    // 点进地址栏变编辑态时自动展开最近访问下拉（Windows 11 同款，无下拉图标）。
     m_breadcrumb = new PathBreadcrumb(this);
 
     // 找出真正装着 lookInCombo 的那个布局（它就在导航行的 QGridLayout 里，
@@ -323,16 +312,6 @@ FormPageFiles::FormPageFiles(QWidget *parent) :
         navigateToDir(sPath.isEmpty() ? FmPageUtil::myComputerName() : sPath);
     });
     connect(m_breadcrumb, &PathBreadcrumb::editCommitted, this, &FormPageFiles::navigateToDir);
-    connect(m_breadcrumb, &PathBreadcrumb::recentDirsRequested, this, [this](const QPoint &globalPos) {
-        QMenu menu;
-        for (const QString &sDir : m_recentDirs)
-            menu.addAction(sDir);
-        if (menu.isEmpty())
-            menu.addAction(tr("（还没有最近访问记录）"))->setEnabled(false);
-        QAction *chosen = menu.exec(globalPos);
-        if (chosen != nullptr && chosen->isEnabled())
-            navigateToDir(chosen->text());
-    });
 
     ui->lookInCombo->setInsertPolicy(QComboBox::NoInsert);
     ui->lookInCombo->setMaxVisibleItems(10);
@@ -546,27 +525,20 @@ void FormPageFiles::initThumbnailFileList()
 /** 统一导航按钮的外观：紧凑、无边框、悬停高亮，整体像一组工具栏按钮。 */
 void FormPageFiles::applyNavButtonStyle()
 {
-    struct NavButtonSpec
-    {
-        QToolButton *button;
-        bool         bHasMenuArrow;
-    };
-    const QList<NavButtonSpec> qLButtons = {
-        {ui->backButton, true},
-        {ui->forwardButton, true},
-        {ui->toParentButton, false},
-        {ui->btnRefresh, false},
+    const QList<QToolButton *> qLButtons = {
+        ui->backButton, ui->forwardButton, ui->toParentButton, ui->btnRefresh,
     };
 
-    for (const NavButtonSpec &spec : qLButtons) {
-        QToolButton *button = spec.button;
+    for (QToolButton *button : qLButtons) {
         if (button == nullptr)
             continue;
+        // 去掉下拉后统一做成正方形，后退/前进不再留箭头宽度
+        button->setMenu(nullptr);
+        button->setPopupMode(QToolButton::DelayedPopup);
         button->setAutoRaise(true);
         button->setIconSize(QSize(16, 16));
         button->setToolButtonStyle(Qt::ToolButtonIconOnly);
-        // 带下拉箭头的按钮留出箭头宽度，其余做成正方形
-        button->setFixedSize(spec.bHasMenuArrow ? QSize(38, 28) : QSize(28, 28));
+        button->setFixedSize(QSize(28, 28));
         button->setCursor(Qt::ArrowCursor);
     }
 
@@ -587,10 +559,6 @@ void FormPageFiles::applyNavButtonStyle()
         "QToolButton#backButton:disabled, QToolButton#forwardButton:disabled,"
         "QToolButton#toParentButton:disabled, QToolButton#btnRefresh:disabled {"
         "  background: transparent;"
-        "}"
-        // 下拉箭头区域压窄，并且不额外画分隔线和边框
-        "QToolButton#backButton::menu-button, QToolButton#forwardButton::menu-button {"
-        "  border: none; width: 12px;"
         "}"
     ));
 }

@@ -2,10 +2,13 @@
 #define PATHBREADCRUMB_H
 
 #include <QString>
+#include <QStringList>
 #include <QWidget>
 
+class QCompleter;
 class QHBoxLayout;
 class QLineEdit;
+class QStringListModel;
 class QToolButton;
 
 /**
@@ -27,16 +30,17 @@ public:
     void setPath(const QString &path);
     QString path() const { return m_path; }
 
-    /** 进入输入模式（Ctrl+L），方便手打路径 */
+    /** 进入输入模式（Ctrl+L / 点地址栏空白处），方便手打路径；同时展开历史下拉 */
     void startEditing();
+
+    /** 同步"最近访问的目录"列表（由 FormPageFiles 从 settings 读入 / 导航时更新） */
+    void setRecentDirs(const QStringList &dirs);
 
 signals:
     /** 用户点了某一段：参数是该段对应的完整路径 */
     void pathActivated(const QString &path);
-    /** 用户在输入框里回车 */
+    /** 用户在输入框里回车（或从下拉里选中一项） */
     void editCommitted(const QString &path);
-    /** 用户右键（或点末尾的箭头）：请求弹出"最近访问"菜单 */
-    void recentDirsRequested(const QPoint &globalPos);
 
 protected:
     void resizeEvent(QResizeEvent *event) override;
@@ -55,6 +59,8 @@ private:
 
     QHBoxLayout *m_layout;
     QLineEdit *m_edit;
+    QCompleter *m_completer;             // 历史目录下拉：随输入过滤，选中即导航
+    QStringListModel *m_completerModel;
     QString m_path;
     QList<QToolButton *> m_segmentButtons;
     QList<QToolButton *> m_separators;

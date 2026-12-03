@@ -36,6 +36,34 @@ void drawArrow(QPainter &painter, const QPointF &from, const QPointF &to)
 }
 
 
+/**
+ * Windows 文件资源管理器风格的导航箭头（← → ↑）：
+ * 一条纤细直线 + 末端一个 90° 张开的锐角 V 字（两条斜线，而非填充三角形）。
+ * 和通用的 drawArrow 相比，V 字更锐、线条更细，和 Win11 地址栏左侧那组一致。
+ */
+void drawNavArrow(QPainter &painter, const QPointF &from, const QPointF &to)
+{
+    QPen pen = painter.pen();
+    pen.setWidthF(1.4);   // 比通用图标略细，贴近 Windows 的纤细线条
+    painter.setPen(pen);
+    painter.drawLine(from, to);
+
+    const QPointF dir = to - from;
+    const qreal len = std::hypot(dir.x(), dir.y());
+    if (len <= 0.0)
+        return;
+    const QPointF unit(dir.x() / len, dir.y() / len);
+    const QPointF normal(-unit.y(), unit.x());
+    // 两条 V 边与主线成 45°：沿反方向退 back、垂直方向偏 side，张角正好 90°
+    const qreal wing = 4.4;
+    const qreal back = wing * 0.7071;
+    const qreal side = wing * 0.7071;
+    const QPointF wing1 = to - unit * back + normal * side;
+    const QPointF wing2 = to - unit * back - normal * side;
+    painter.drawLine(to, wing1);
+    painter.drawLine(to, wing2);
+}
+
 /** 画一个"标签树"的图形：上面一个方框、下面两个方框，用折线连起来 */
 void drawTreeNodes(QPainter &painter, const QRectF &top, const QRectF &leftBottom,
                    const QRectF &rightBottom)
@@ -123,13 +151,13 @@ void paintIcon(QPainter &painter, ToolIcons::Kind kind, const QColor &color)
         break;
     }
     case ToolIcons::Back:
-        drawArrow(painter, QPointF(13.0, 8.0), QPointF(3.2, 8.0));
+        drawNavArrow(painter, QPointF(13.0, 8.0), QPointF(3.0, 8.0));
         break;
     case ToolIcons::Forward:
-        drawArrow(painter, QPointF(3.0, 8.0), QPointF(12.8, 8.0));
+        drawNavArrow(painter, QPointF(3.0, 8.0), QPointF(13.0, 8.0));
         break;
     case ToolIcons::Up:
-        drawArrow(painter, QPointF(8.0, 13.0), QPointF(8.0, 3.2));
+        drawNavArrow(painter, QPointF(8.0, 13.0), QPointF(8.0, 3.0));
         break;
     case ToolIcons::Computer: {
         painter.drawRoundedRect(QRectF(1.4, 2.6, 13.2, 8.8), 1.6, 1.6);
