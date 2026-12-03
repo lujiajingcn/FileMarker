@@ -28,6 +28,31 @@ public:
     /** 查找 AI 打标脚本 extract_and_tag.py：程序目录 → 上级目录 → 源码目录 → 环境变量。 */
     static QString aiScriptPath();
 
+    /**
+     ** 解析 Ollama 可执行文件（ollama.exe）路径。
+     ** 查找顺序：便携包内置（<程序目录>/ai/ollama/ollama.exe）→ PATH → 三个标准安装位置。
+     ** 找不到时返回空串。pbPortable 返回 true 表示命中的是便携包内置的那份。
+     **/
+    static QString resolveOllamaExe(bool *pbPortable = nullptr);
+
+    /**
+     ** 解析 Ollama 模型目录（对应环境变量 OLLAMA_MODELS）。
+     **
+     ** 规则（按优先级）：
+     **   1. sExplicit 非空 → 直接用它（用户在设置里手动指定的）；
+     **   2. 【已经有模型】的目录优先：便携包 ai/models → models → 历史版本写死的 E:\\models
+     **      （用户那里可能已经攒了几十 GB 模型，不能因为改版就逼他重新下载）；
+     **   3. 都没有 → 落到第一个可写的便携目录（包内），再退 E:\\models，最后退用户 AppData。
+     **
+     ** pbPortable 返回 true 表示这是便携包内的目录 —— 这种路径不该写进注册表，
+     ** 因为整个文件夹换个位置它就失效了（写死了反而会坑到用户）。
+     **/
+    static QString resolveOllamaModelsDir(const QString &sExplicit = QString(),
+                                           bool *pbPortable = nullptr);
+
+    /** 便携包内置的 Python：<程序目录>/ai/python/python.exe；没有则返回空串。 */
+    static QString portablePythonExe();
+
     static QString createUuid();
 
     /** 判断两个QStringList是否有相同的元素 */

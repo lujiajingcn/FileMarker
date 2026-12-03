@@ -31,6 +31,8 @@ signals:
                     int nUnprocessed = 0);
     /** 每处理完一个文件发一次，进度页据此显示"已处理 N 个文件" */
     void sendAIProgress(int nDone);
+    /** 当前正在处理的文件（完整路径）：状态栏放不下时，进度窗口用它显示全路径 */
+    void sendCurrentFile(const QString &sFilePath);
     void sendProcessInfo(const QString &sProcessedFilePath);
     void sendTags(const QString &tags);
     void sendSummary(const QString &summary);

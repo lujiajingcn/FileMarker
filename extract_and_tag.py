@@ -42,11 +42,14 @@ OLLAMA_URL = "http://localhost:11434"
 # 直连失败时改连该域名、Host 头仍保持 api.deepseek.com，即可绕过 SNI 拦截。
 DEEPSEEK_FALLBACK_HOST = "d3bbv8sr76az5s.cloudfront.net"
 
-# 本地 Ollama 的模型统一放 E:\models，避免占用 C 盘系统空间。
-# 与 C++ 端的 OLLAMA_MODELS_DIR 常量保持一致：C++ 端已通过进程环境传入时
-# setdefault 不覆盖；只有脚本被单独运行时才用这个默认值。
-# start_ollama_llm() 用 Popen 启动 serve 会继承本进程环境，因此该变量会生效。
-os.environ.setdefault("OLLAMA_MODELS", "E:\\models")
+# 本地 Ollama 的模型目录由 C++ 端决定（通过 OLLAMA_MODELS 环境变量传入）。
+# 不要再在这里写死任何盘符：便携分发时模型可能就在 exe 同级的 ai/models 下，
+# 写死 E:\models 会让便携包找不到自己的模型。
+# C++ 端未传入时保持环境原样（不设置该变量），让 Ollama 用它自己的默认目录。
+
+# 便携包内置的 ollama.exe 路径（C++ 端探测后通过 FM_AI_OLLAMA_EXE 传入）。
+# 脚本单独运行时，留空则回落到 PATH 里的 ollama。
+OLLAMA_EXE = (os.environ.get("FM_AI_OLLAMA_EXE") or "").strip()
 
 
 class DependencyError(RuntimeError):
@@ -92,11 +95,18 @@ def split_model_tags(full_resp):
 # 本地 Ollama
 # ============================================================
 def start_ollama_llm(commond):
-    """在后台启动 Ollama 服务。"""
+    """在后台启动 Ollama 服务。
+
+    commond 是命令行参数列表，首项可以是 ollama 可执行文件的路径：
+    便携包内置的 ollama.exe 不在 PATH 里，必须用绝对路径启动。
+    """
     print("尝试启动 Ollama 服务...", file=sys.stderr)
+    cmd = list(commond)
+    if OLLAMA_EXE:
+        cmd[0] = OLLAMA_EXE
     try:
         process = subprocess.Popen(
-            commond,
+            cmd,
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
             start_new_session=True,
@@ -109,7 +119,7 @@ def start_ollama_llm(commond):
         print(f"Ollama 启动失败，退出代码: {process.returncode}", file=sys.stderr)
         return None
     except FileNotFoundError:
-        print("错误: 找不到 Ollama 可执行文件。", file=sys.stderr)
+        print("错误: 找不到 Ollama 可执行文件（%s）。" % cmd[0], file=sys.stderr)
         return None
     except Exception as e:
         print(f"启动 Ollama 时发生意外错误: {e}", file=sys.stderr)

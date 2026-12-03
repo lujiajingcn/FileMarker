@@ -31,10 +31,11 @@ extern QString g_sAppDir;
 
 #define LABEL_NAME_AI "AI自动生成的标签"
 
-// 本地 Ollama 模型统一存放到 E 盘，避免占用 C 盘系统空间。
-// ollama serve 进程读取环境变量 OLLAMA_MODELS 决定模型落盘目录；
-// 未设置时默认落到 %USERPROFILE%\.ollama\models（C 盘）。
-#define OLLAMA_MODELS_DIR "E:/models"
+// 本地 Ollama 模型目录不再写死（原来固定 E:/models，对便携分发很不友好）。
+// 现在由 Utility::resolveOllamaModelsDir() 按以下优先级解析：
+//   用户设置里指定 → 便携包 ai/models（已有模型时）→ E:/models（已有模型时，兼容老用户）
+//   → 便携包 ai/models（新建）→ E:/models（新建）→ %LOCALAPPDATA%/FileMarker/models
+// 对应的环境变量名仍是 OLLAMA_MODELS。
 
 // 「当前目录标签」面板一次最多统计多少个文件：超过这个数只统计前 N 个，
 // 并在状态栏提示用户。扫描是分片跑的（每片 15ms），所以这个值只影响

@@ -208,6 +208,15 @@ bool ThreadAIPrepare::runTool(const QString &sProgram, const QStringList &args, 
 
 QString ThreadAIPrepare::findPython()
 {
+    // 便携包内置的 Python 优先：离线包要能在一台没装 Python 的机器上直接跑。
+    const QString sPortable = Utility::portablePythonExe();
+    if (!sPortable.isEmpty()) {
+        log(tr("使用便携包内置的 Python：%1")
+                .arg(QDir::toNativeSeparators(sPortable)));
+        addToPath(QFileInfo(sPortable).absolutePath());
+        return sPortable;
+    }
+
     const QStringList candidates = {QStringLiteral("python"), QStringLiteral("python3"), QStringLiteral("py")};
     for (const QString &sName : candidates) {
         QProcess p;
@@ -236,18 +245,15 @@ QString ThreadAIPrepare::findPython()
 
 QString ThreadAIPrepare::findOllama()
 {
-    const QString sInPath = QStandardPaths::findExecutable(QStringLiteral("ollama"));
-    if (!sInPath.isEmpty())
-        return QDir::cleanPath(sInPath);
-
-    const QStringList qLCandidates = {
-        QDir::fromNativeSeparators(qEnvironmentVariable("LOCALAPPDATA")) + QStringLiteral("/Programs/Ollama/ollama.exe"),
-        QDir::fromNativeSeparators(qEnvironmentVariable("ProgramFiles")) + QStringLiteral("/Ollama/ollama.exe"),
-        QDir::fromNativeSeparators(qEnvironmentVariable("ProgramFiles(x86)")) + QStringLiteral("/Ollama/ollama.exe"),
-    };
-    for (const QString &sPath : qLCandidates) {
-        if (QFileInfo::exists(sPath))
-            return QDir::cleanPath(sPath);
+    // 便携包内置的 Ollama 排在最前面，保证离线包「解压即用」：
+    // 用户机器上装没装过 Ollama、在哪装的，都不影响。
+    bool bPortable = false;
+    const QString sResolved = Utility::resolveOllamaExe(&bPortable);
+    if (!sResolved.isEmpty()) {
+        if (bPortable)
+            log(tr("使用便携包内置的 Ollama：%1")
+                    .arg(QDir::toNativeSeparators(sResolved)));
+        return sResolved;
     }
     return QString();
 }
@@ -430,23 +436,28 @@ bool ThreadAIPrepare::ensureOllamaModelsDir()
 {
     // ollama pull 只是客户端请求；真正把模型写到磁盘的是 ollama serve 进程，
     // 它启动时读环境变量 OLLAMA_MODELS 决定落盘目录（默认 C:\Users\<用户>\.ollama\models）。
-    // 这里把目录固定到 E:\models：
+    //
+    // 目录来源由 Utility::resolveOllamaModelsDir() 决定（便携包 → 已有模型的目录 → AppData），
+    // 这里做三件事：
     //   1) 进程级 qputenv —— 本次由本程序启动的 ollama serve / python 子进程立刻继承；
     //   2) 用户级持久变量 —— 以后用户手动/托盘启动 Ollama 也不会再落回 C 盘；
     //   3) 广播 WM_SETTINGCHANGE —— 让已运行的资源管理器等进程刷新环境。
-    const QString sDir = QDir::fromNativeSeparators(QString::fromLatin1(OLLAMA_MODELS_DIR));
-    const QString sNative = QDir::toNativeSeparators(sDir);
-
-    if (!QDir().mkpath(sDir)) {
-        log(tr("无法创建模型目录 %1（请检查 E 盘是否可写）").arg(sNative));
+    bool bPortable = false;
+    const QString sDir = Utility::resolveOllamaModelsDir(m_ai.ollamaModelsDir, &bPortable);
+    if (sDir.isEmpty()) {
+        log(tr("无法确定 Ollama 模型目录"));
         return false;
     }
+    const QString sNative = QDir::toNativeSeparators(sDir);
 
     qputenv("OLLAMA_MODELS", sDir.toLocal8Bit());
 
     bool bConfigChanged = false;
 #ifdef Q_OS_WIN
-    {
+    // 便携包的模型目录就在包内（相对 exe 的路径），写进注册表反而有害：
+    // 用户把整个文件夹挪走/删掉后，注册表里就剩一条指向空路径的死配置。
+    // 这种情况只设进程级变量，靠 ollama serve 继承即可。
+    if (!bPortable) {
         QSettings reg(QStringLiteral("HKEY_CURRENT_USER\\Environment"), QSettings::NativeFormat);
         const QString sOld = reg.value(QStringLiteral("OLLAMA_MODELS"), QString()).toString();
         if (sOld.compare(sNative, Qt::CaseInsensitive) != 0) {
@@ -459,9 +470,12 @@ bool ThreadAIPrepare::ensureOllamaModelsDir()
             log(tr("已把 OLLAMA_MODELS 设为用户环境变量：%1").arg(sNative));
         }
     }
+#else
+    Q_UNUSED(bPortable);
 #endif
     log(tr("Ollama 模型保存目录：%1").arg(sNative));
     m_bModelsDirChanged = bConfigChanged;
+    m_sModelsDir = sDir;
     return true;
 }
 
@@ -469,19 +483,40 @@ bool ThreadAIPrepare::restartOllamaServer(const QString &sOllama, QString *psErr
 {
     log(tr("Ollama 服务已在运行，正在重启以应用新的模型目录…"));
 
+    // 只结束「我们即将重启的那个 ollama.exe」（按可执行文件完整路径精确匹配），
+    // 不能按镜像名 taskkill /IM ollama.exe —— 那会把用户自己装的系统版 Ollama
+    // 以及托盘程序 ollama app.exe 一起干掉。
+    // 用 PowerShell 读进程的可执行文件路径，逐个比对后只杀匹配的那个。
 #ifdef Q_OS_WIN
-    // 只结束 serve 进程；托盘程序 ollama app.exe 不在这里强杀，
-    // 避免把用户常驻的托盘一起干掉。杀掉 serve 后由下面用正确环境重新拉起。
-    QProcess killer;
-    killer.start(QStringLiteral("taskkill"),
-                 QStringList() << QStringLiteral("/F") << QStringLiteral("/IM")
-                               << QStringLiteral("ollama.exe"));
-    killer.waitForFinished(15000);
+    {
+        const QString sTarget = QDir::toNativeSeparators(QFileInfo(sOllama).absoluteFilePath());
+        // PowerShell 单引号字符串里，内部的单引号要写成两个，否则路径里的引号会截断脚本
+        QString sTargetEsc = sTarget;
+        sTargetEsc.replace(QLatin1Char('\''), QLatin1String("''"));
+        const QString sCmd = QStringLiteral(
+            "Get-CimInstance Win32_Process -Filter \"Name='ollama.exe'\" | "
+            "ForEach-Object { if ($_.ExecutablePath -and "
+            "$_.ExecutablePath -eq '%1') { Stop-Process -Id $_.ProcessId -Force } }")
+                .arg(sTargetEsc);
+        QProcess killer;
+        killer.setProcessChannelMode(QProcess::MergedChannels);
+        killer.start(QStringLiteral("powershell.exe"),
+                     QStringList() << QStringLiteral("-NoProfile") << QStringLiteral("-NonInteractive")
+                                   << QStringLiteral("-Command") << sCmd);
+        if (!killer.waitForStarted(15000)) {
+            if (psError != nullptr)
+                *psError = tr("无法结束旧的 Ollama 服务（启动 PowerShell 失败）");
+            return false;
+        }
+        killer.waitForFinished(30000);
+    }
 #else
-    QProcess killer;
-    killer.start(QStringLiteral("pkill"), QStringList() << QStringLiteral("-f")
-                                                        << QStringLiteral("ollama serve"));
-    killer.waitForFinished(15000);
+    {
+        QProcess killer;
+        killer.start(QStringLiteral("pkill"), QStringList() << QStringLiteral("-f")
+                                                            << QStringLiteral("ollama serve"));
+        killer.waitForFinished(15000);
+    }
 #endif
 
     // 等端口释放
@@ -494,7 +529,7 @@ bool ThreadAIPrepare::restartOllamaServer(const QString &sOllama, QString *psErr
     }
 
     log(tr("正在后台启动 ollama serve（模型目录：%1）…")
-            .arg(QDir::toNativeSeparators(QString::fromLatin1(OLLAMA_MODELS_DIR))));
+            .arg(QDir::toNativeSeparators(m_sModelsDir)));
     QProcess::startDetached(sOllama, QStringList() << QStringLiteral("serve"));
 
     for (int nWait = 0; nWait < 90; ++nWait) {
@@ -538,7 +573,7 @@ bool ThreadAIPrepare::stepOllamaServe(const QString &sOllama, QString *psError)
     }
 
     log(tr("Ollama 服务没有运行，正在后台启动 ollama serve（模型目录：%1）…")
-            .arg(QDir::toNativeSeparators(QString::fromLatin1(OLLAMA_MODELS_DIR))));
+            .arg(QDir::toNativeSeparators(m_sModelsDir)));
     QProcess::startDetached(sOllama, QStringList() << QStringLiteral("serve"));
 
     for (int nWait = 0; nWait < 90; ++nWait) {

@@ -277,17 +277,23 @@ MainWindow::MainWindow(QWidget *parent) :
         m_sAiPersistentStatus = sMsg;
         if (m_restoreAiStatusTimer != nullptr)
             m_restoreAiStatusTimer->stop();
-        if (sMsg.isEmpty())
+        if (sMsg.isEmpty()) {
             statusBar()->clearMessage();
-        else
+            statusBar()->setToolTip(QString());
+        } else {
             statusBar()->showMessage(sMsg);
+            // 状态栏宽度不够时长路径会被省略号截断，
+            // 鼠标悬停在这里可以看到完整内容（点【查看 AI 进度】能看全部）。
+            statusBar()->setToolTip(sMsg);
+        }
     });
 
     // AI 进度窗口入口：常驻状态栏右侧。之前只在环境准备阶段短暂出现，
     // 准备一结束（或环境本来就就绪直接打标）就隐藏，用户根本找不到；
-    // 现在常驻显示，随时可点击重新弹出准备/预热的浮动窗口。
+    // 现在常驻显示，随时可点击重新弹出准备/预热/打标的浮动进度窗口。
     m_aiProgressButton = new QPushButton(tr("查看 AI 进度"), this);
-    m_aiProgressButton->setToolTip(tr("重新打开 AI 环境准备（下载模型/预热）的浮动进度窗口"));
+    m_aiProgressButton->setToolTip(tr("查看 AI 进度：环境准备（下载模型/预热）与打标进度，\n"
+                                      "这里显示完整路径和逐个文件的结果，不受状态栏宽度限制"));
     connect(m_aiProgressButton, &QPushButton::clicked, this, &MainWindow::onShowAiProgress);
     statusBar()->addPermanentWidget(m_aiProgressButton);
 
@@ -398,13 +404,15 @@ void MainWindow::showTempStatus(const QString &sMessage)
 
 void MainWindow::onShowAiProgress()
 {
-    // 若当前没有进行中的准备任务（环境已就绪直接打标、或任务已结束），给出明确反馈，
-    // 避免点了按钮却毫无反应、让用户以为按钮失效。
-    if (!ui->wFileBrowser->showAiPrepareDialog()) {
+    // 弹出 AI 进度窗口：
+    //  - 环境准备中 → 显示下载/预热百分比和命令输出
+    //  - 打标中     → 显示已处理数、当前文件完整路径、逐个文件的结果
+    // 两者都没在跑时才提示"没有进行中的 AI 任务"。
+    if (!ui->wFileBrowser->showAiProgressDialog()) {
         QMessageBox::information(this, tr("AI 进度"),
-                                 tr("当前没有进行中的 AI 环境准备任务。\n\n"
-                                    "只有在自动下载/预热模型阶段才会弹出浮动进度窗口；"
-                                    "若环境已就绪会直接进入打标，不再显示准备窗口。"));
+                                 tr("当前没有进行中的 AI 任务。\n\n"
+                                    "环境准备（下载/预热模型）和 AI 打标期间，点这里可以随时查看实际进度，\n"
+                                    "包括状态栏里显示不全的完整文件路径和每个文件的处理结果。"));
     }
 }
 

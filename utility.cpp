@@ -8,6 +8,7 @@
 #include <QStandardPaths>
 #include <QDir>
 #include <QFile>
+#include <QFileInfo>
 
 Utility::Utility()
 {
@@ -245,6 +246,117 @@ QString Utility::aiScriptPath()
         if (!dir.cdUp())
             break;
     }
+    return QString();
+}
+
+/**
+ * 便携包（离线 AI 包）里的 Ollama 目录布局：
+ *   <程序目录>/ai/ollama/ollama.exe      便携版可执行文件
+ *   <程序目录>/ai/models/                便携版模型目录
+ *   <程序目录>/ai/python/python.exe      便携版 Python
+ */
+static QString portableAiDir(const char *pszSub)
+{
+    return QDir(QCoreApplication::applicationDirPath())
+            .filePath(QStringLiteral("ai/") + QString::fromLatin1(pszSub));
+}
+
+QString Utility::resolveOllamaExe(bool *pbPortable)
+{
+    if (pbPortable != nullptr)
+        *pbPortable = false;
+
+    // 1) 便携包内置：优先用它，保证「解压即用」不依赖用户是否装过 Ollama
+    const QString sPortable = QDir(portableAiDir("ollama")).filePath(QStringLiteral("ollama.exe"));
+    if (QFileInfo::exists(sPortable)) {
+        if (pbPortable != nullptr)
+            *pbPortable = true;
+        return QDir::cleanPath(sPortable);
+    }
+
+    // 2) PATH 里
+    const QString sInPath = QStandardPaths::findExecutable(QStringLiteral("ollama"));
+    if (!sInPath.isEmpty())
+        return QDir::cleanPath(sInPath);
+
+    // 3) 三个标准安装位置
+    const QStringList qLCandidates = {
+        QDir::fromNativeSeparators(qEnvironmentVariable("LOCALAPPDATA")) + QStringLiteral("/Programs/Ollama/ollama.exe"),
+        QDir::fromNativeSeparators(qEnvironmentVariable("ProgramFiles")) + QStringLiteral("/Ollama/ollama.exe"),
+        QDir::fromNativeSeparators(qEnvironmentVariable("ProgramFiles(x86)")) + QStringLiteral("/Ollama/ollama.exe"),
+    };
+    for (const QString &sPath : qLCandidates) {
+        if (QFileInfo::exists(sPath))
+            return QDir::cleanPath(sPath);
+    }
+    return QString();
+}
+
+/** 该目录里是否已经有 Ollama 模型（manifests 下有模型清单才算数）。 */
+static bool hasOllamaModels(const QString &sDir)
+{
+    if (sDir.isEmpty())
+        return false;
+    const QString sManifest = QDir(sDir).filePath(QStringLiteral("manifests"));
+    QDir dir(sManifest);
+    if (!dir.exists())
+        return false;
+    // manifests/registry.ollama.ai/library/<模型>/<版本>，只要有子目录就算有模型
+    const QStringList qLSub = dir.entryList(QDir::Dirs | QDir::NoDotAndDotDot);
+    for (const QString &sSub : qLSub) {
+        if (QDir(dir.filePath(sSub)).entryList(QDir::Dirs | QDir::NoDotAndDotDot).isEmpty())
+            continue;
+        return true;
+    }
+    return false;
+}
+
+QString Utility::resolveOllamaModelsDir(const QString &sExplicit, bool *pbPortable)
+{
+    if (pbPortable != nullptr)
+        *pbPortable = false;
+
+    // 1) 用户手动指定（AI 打标设置里的「模型目录」）
+    if (!sExplicit.trimmed().isEmpty()) {
+        const QString sDir = QDir::cleanPath(QDir::fromNativeSeparators(sExplicit.trimmed()));
+        QDir().mkpath(sDir);
+        return sDir;
+    }
+
+    const QString sPortableDir = QDir::cleanPath(portableAiDir("models"));
+
+    // 2) 已经有模型的目录优先 —— 别让用户为了换目录重新下载几十 GB
+    //    便携包自带模型最优先；否则沿用历史版本的 E:\models（兼容老用户）。
+    if (hasOllamaModels(sPortableDir)) {
+        if (pbPortable != nullptr)
+            *pbPortable = true;
+        return sPortableDir;
+    }
+    const QString sLegacy = QDir::cleanPath(QStringLiteral("E:/models"));
+    if (hasOllamaModels(sLegacy))
+        return sLegacy;
+
+    // 3) 还没有任何模型：落到第一个可写的目录
+    //    便携包优先（放包旁边，整体搬家不丢模型），否则 E:\models，最后用户 AppData。
+    const QString sAppData = QStandardPaths::writableLocation(QStandardPaths::AppDataLocation)
+                             + QStringLiteral("/models");
+    const QStringList qLOrder = { sPortableDir, sLegacy, sAppData };
+    for (const QString &sDir : qLOrder) {
+        if (QDir().mkpath(sDir)) {
+            if (pbPortable != nullptr)
+                *pbPortable = (sDir == sPortableDir);
+            return QDir::cleanPath(sDir);
+        }
+    }
+    // 3.1) 一个都建不了（磁盘只读等）：退回用户 AppData 的上级，至少让 Ollama 用默认值
+    return QDir::cleanPath(sAppData);
+}
+
+QString Utility::portablePythonExe()
+{
+    const QString sExe = QDir(portableAiDir("python")).filePath(QStringLiteral("python.exe"));
+    if (QFileInfo::exists(sExe))
+        return QDir::cleanPath(sExe);
     return QString();
 }
 

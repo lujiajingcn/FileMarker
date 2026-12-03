@@ -37,6 +37,7 @@ AiSettings AiSettings::load()
     a.ollamaImageModel = readTrimmed(settings, QStringLiteral("ollamaImageModel"),
                                      qEnvironmentVariable("FM_AI_IMAGE_MODEL",
                                                           QStringLiteral("qwen2.5vl:7b")));
+    a.ollamaModelsDir = readTrimmed(settings, QStringLiteral("ollamaModelsDir"), QString());
     a.apiTextModel = readTrimmed(settings, QStringLiteral("apiTextModel"), QString());
     a.apiImageModel = readTrimmed(settings, QStringLiteral("apiImageModel"), QString());
     settings.endGroup();
@@ -59,6 +60,7 @@ void AiSettings::save() const
     settings.setValue(QStringLiteral("timeout"), timeoutSec);
     settings.setValue(QStringLiteral("ollamaTextModel"), ollamaTextModel);
     settings.setValue(QStringLiteral("ollamaImageModel"), ollamaImageModel);
+    settings.setValue(QStringLiteral("ollamaModelsDir"), ollamaModelsDir);
     settings.setValue(QStringLiteral("apiTextModel"), apiTextModel);
     settings.setValue(QStringLiteral("apiImageModel"), apiImageModel);
     settings.endGroup();
@@ -74,6 +76,7 @@ bool AiSettings::operator==(const AiSettings &other) const
            && timeoutSec == other.timeoutSec
            && ollamaTextModel == other.ollamaTextModel
            && ollamaImageModel == other.ollamaImageModel
+           && ollamaModelsDir == other.ollamaModelsDir
            && apiTextModel == other.apiTextModel
            && apiImageModel == other.apiImageModel;
 }

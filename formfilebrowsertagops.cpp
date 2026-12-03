@@ -1,13 +1,12 @@
 // FormFileBrowser 的标签操作实现：AI 打标、添加标签、撤销、标签回传。
 
 #include "formfilebrowser.h"
-#include "aiprepareprogressdialog.h"
+#include "aiprogressdialog.h"
 #include "threadaiprepare.h"
 #include <QMenu>
 #include <QToolButton>
 #include <QAction>
 #include <QThread>
-#include <QTimer>
 #include <QLabel>
 #include <QStatusBar>
 #include <QStackedWidget>
@@ -100,6 +99,43 @@ void FormFileBrowser::onActionAddLabelByAITriggered()
 }
 
 /**
+ * 取得 AI 进度浮动窗口（没有就建）。
+ *
+ * 两个阶段都要用这个窗口：
+ *   - 环境准备：显示下载/预热百分比与命令输出
+ *   - AI 打标：显示已处理数、当前文件完整路径、逐个文件的结果
+ * 窗口整个生命周期只建一次，反复复用。
+ */
+AiProgressDialog *FormFileBrowser::ensureAiProgressDialog()
+{
+    if (m_aiProgressDlg != nullptr)
+        return m_aiProgressDlg;
+
+    m_aiProgressDlg = new AiProgressDialog(this);
+
+    // 【停止…】按当前阶段决定停哪个线程：准备阶段停安装线程，打标阶段停打标线程。
+    // 用对话框自己的阶段判断，而不是看线程指针：
+    // 准备线程刚结束时（sendFinished → onAiPrepareFinished → startAiTagging）
+    // m_threadAiPrepare 可能还没被置空，这时按指针判断会停错线程。
+    connect(m_aiProgressDlg, &AiProgressDialog::sendStop, this, [this]() {
+        if (m_aiProgressDlg == nullptr)
+            return;
+        if (m_aiProgressDlg->isTaggingMode()) {
+            if (m_threadAddLabelByAI != nullptr)
+                m_threadAddLabelByAI->stopThread();
+            emit sendStatusMessage(tr("正在停止 AI 打标…"));
+            return;
+        }
+        if (m_threadAiPrepare != nullptr) {
+            m_threadAiPrepare->requestStop();
+            emit sendStatusMessage(tr("正在停止 AI 环境准备…"));
+        }
+    });
+
+    return m_aiProgressDlg;
+}
+
+/**
  * AI 环境准备：缺什么装什么（Python / pip 依赖 / Ollama / 模型）。
  * 进度和命令输出都显示在进度页，可随时【停止全部】。
  */
@@ -112,18 +148,11 @@ void FormFileBrowser::startAiPrepare(const QStringList &qLFiles, const QStringLi
 
     // 显眼的浮动进度窗口：下载模型时弹出，详细日志/百分比/停止按钮都在里面。
     // 非模态、不切页面，用户仍能打开文件列表和设置界面。
-    if (m_aiPrepareDlg == nullptr) {
-        m_aiPrepareDlg = new AiPrepareProgressDialog(this);
-        connect(m_aiPrepareDlg, &AiPrepareProgressDialog::sendStop, this, [this]() {
-            if (m_threadAiPrepare != nullptr)
-                m_threadAiPrepare->requestStop();
-            emit sendStatusMessage(tr("正在停止 AI 环境准备…"));
-        });
-    }
-    m_aiPrepareDlg->setStage(tr("检查环境…"));
-    m_aiPrepareDlg->show();
-    m_aiPrepareDlg->raise();
-    m_aiPrepareDlg->activateWindow();
+    AiProgressDialog *pDlg = ensureAiProgressDialog();
+    m_bAiProgressStarted = true;
+    pDlg->beginPrepare();
+    pDlg->setStage(tr("检查环境…"));
+    pDlg->showProgressWindow();
 
     emit sendStatusMessage(tr("正在检查 AI 运行环境（缺少的依赖会自动下载安装，可停止）…"));
 
@@ -150,10 +179,10 @@ void FormFileBrowser::startAiPrepare(const QStringList &qLFiles, const QStringLi
     connect(m_threadAiPrepare, &ThreadAIPrepare::sendLog, ui->pageProgressInfo,
             &FormPageProgressInfo::appendAILog);
     // 同一份阶段/日志也送给浮动窗口：主界面不切页也能看到详细下载进度
-    connect(m_threadAiPrepare, &ThreadAIPrepare::sendStage, m_aiPrepareDlg,
-            &AiPrepareProgressDialog::setStage);
-    connect(m_threadAiPrepare, &ThreadAIPrepare::sendLog, m_aiPrepareDlg,
-            &AiPrepareProgressDialog::appendLog);
+    connect(m_threadAiPrepare, &ThreadAIPrepare::sendStage, pDlg,
+            &AiProgressDialog::setStage);
+    connect(m_threadAiPrepare, &ThreadAIPrepare::sendLog, pDlg,
+            &AiProgressDialog::appendLog);
     connect(m_threadAiPrepare, &ThreadAIPrepare::sendFinished, this,
             &FormFileBrowser::onAiPrepareFinished);
     connect(m_threadAiPrepare, &QThread::finished, this, [this]() { m_threadAiPrepare = nullptr; });
@@ -163,13 +192,10 @@ void FormFileBrowser::startAiPrepare(const QStringList &qLFiles, const QStringLi
 
 void FormFileBrowser::onAiPrepareFinished(bool bOk, const QString &sError)
 {
-    if (m_aiPrepareDlg != nullptr) {
-        m_aiPrepareDlg->setFinished(bOk, bOk ? tr("环境就绪，开始打标…") : tr("准备失败"));
+    if (!bOk && m_aiProgressDlg != nullptr) {
+        m_aiProgressDlg->setPrepareFinished(false, tr("准备失败"));
         // 留 1.2 秒让用户看清结果，再自动隐藏（下次准备会复用同一窗口）
-        QTimer::singleShot(1200, m_aiPrepareDlg, [this]() {
-            if (m_aiPrepareDlg != nullptr)
-                m_aiPrepareDlg->hide();
-        });
+        m_aiProgressDlg->scheduleAutoHide(1200);
     }
 
     if (bOk) {
@@ -179,7 +205,10 @@ void FormFileBrowser::onAiPrepareFinished(bool bOk, const QString &sError)
         const QStringList qLDirs = m_pendingAiDirs;
         m_pendingAiFiles.clear();
         m_pendingAiDirs.clear();
-        startAiTagging(qLFiles, qLDirs);
+        // 准备成功 → 直接进入打标；进度窗口会在 startAiTagging 里切换到打标阶段，
+        // 用户不用再点一次【查看 AI 进度】。
+        // bJustPrepared=true：同一轮，日志区保留刚才的下载输出。
+        startAiTagging(qLFiles, qLDirs, true);
         return;
     }
 
@@ -193,7 +222,8 @@ void FormFileBrowser::onAiPrepareFinished(bool bOk, const QString &sError)
                                      "  ollama pull qwen2.5:7b"));
 }
 
-void FormFileBrowser::startAiTagging(const QStringList &qLFiles, const QStringList &qLDirs)
+void FormFileBrowser::startAiTagging(const QStringList &qLFiles, const QStringList &qLDirs,
+                                     bool bJustPrepared)
 {
     ui->pageProgressInfo->beginAITask();
 
@@ -211,6 +241,31 @@ void FormFileBrowser::startAiTagging(const QStringList &qLFiles, const QStringLi
             this, &FormFileBrowser::sendAiResultDetail);
     connect(m_threadAddLabelByAI, &ThreadAddTagByAI::sendProcessInfo, ui->pageProgressInfo, &FormPageProgressInfo::onRecvProgress);
     connect(m_threadAddLabelByAI, &ThreadAddTagByAI::sendAIProgress, ui->pageProgressInfo, &FormPageProgressInfo::setAIProgress);
+    // 当前文件（纯路径）：状态栏那行宽度有限，长路径会被省略号截断，
+    // 这里先存下完整路径，供状态栏 tooltip 与浮动窗口使用。
+    connect(m_threadAddLabelByAI, &ThreadAddTagByAI::sendCurrentFile,
+            ui->pageProgressInfo, &FormPageProgressInfo::setAiCurrentFile);
+
+    // 同一份进度也送到浮动窗口：状态栏只有一行、长路径必然被省略，
+    // 这里把"已处理 N 个 / 当前文件完整路径 / 逐个文件的结果"完整展开。
+    // 注意：环境本来就绪时（第二次及以后的打标）不会经过 startAiPrepare，
+    // 所以这里必须自己把窗口建出来，否则【查看 AI 进度】点了没反应。
+    AiProgressDialog *pDlg = ensureAiProgressDialog();
+    m_bAiProgressStarted = true;
+    // 准备阶段刚结束 → 同一轮，保留准备阶段的下载日志；
+    // 直接就打标（环境本就绪）→ 新一轮，清空日志。
+    pDlg->beginTagging(!bJustPrepared);
+    connect(m_threadAddLabelByAI, &ThreadAddTagByAI::sendAIProgress,
+            pDlg, &AiProgressDialog::setTaggingCount);
+    connect(m_threadAddLabelByAI, &ThreadAddTagByAI::sendCurrentFile,
+            pDlg, &AiProgressDialog::setTaggingCurrent);
+    connect(m_threadAddLabelByAI, &ThreadAddTagByAI::sendProcessInfo,
+            pDlg, &AiProgressDialog::appendTaggingLog);
+
+    // 打标也要看得见：状态栏那一行放不下完整路径，也没有逐个文件的结果。
+    // 窗口是非模态的，不挡住文件列表，用户随手可以【隐藏窗口】。
+    pDlg->showProgressWindow();
+
     connect(m_threadAddLabelByAI, &ThreadAddTagByAI::sendFinish, this, &FormFileBrowser::onRecvAddLabelByAIFinish);
     connect(m_threadAddLabelByAI, &ThreadAddTagByAI::sendTags, this, &FormFileBrowser::onRecvLabelsGeneratedByAI);
     // AI 返回的 summary 之前被丢弃，这里记入日志（程序无专门展示 UI）。
@@ -234,13 +289,23 @@ void FormFileBrowser::startAiTagging(const QStringList &qLFiles, const QStringLi
     m_threadAddLabelByAI->start();
 }
 
-bool FormFileBrowser::showAiPrepareDialog()
+bool FormFileBrowser::showAiProgressDialog()
 {
-    if (m_aiPrepareDlg == nullptr || m_threadAiPrepare == nullptr)
-        return false;   // 当前没有进行中的 AI 准备任务
-    m_aiPrepareDlg->show();
-    m_aiPrepareDlg->raise();
-    m_aiPrepareDlg->activateWindow();
+    if (m_aiProgressDlg == nullptr)
+        return false;
+
+    // 两个阶段都可能在跑：
+    //   - 准备线程在跑 → 准备进度（下载/预热百分比）
+    //   - 打标线程在跑 → 打标进度（已处理数 / 当前文件完整路径 / 逐个文件结果）
+    // 两者都没跑，但本轮已经跑过一次 → 窗口里还留着最终结果，照样可以打开查看。
+    if (m_threadAiPrepare == nullptr && m_threadAddLabelByAI == nullptr
+        && !m_bAiProgressStarted) {
+        return false;   // 本次运行从未启动过 AI 任务
+    }
+
+    // 用 showProgressWindow 而不是裸 show()：它会顺带取消"任务结束后自动隐藏"，
+    // 否则用户点开窗口正看着，两秒后窗口又凭空消失。
+    m_aiProgressDlg->showProgressWindow();
     return true;
 }
 
@@ -251,6 +316,18 @@ void FormFileBrowser::onRecvAddLabelByAIFinish(int nSucceeded, int nFailed, int 
     setActionState(ADDTAGBYAI_FINISH);
     ui->pageProgressInfo->clear();
     emit sendAiStatusMessage(QString());   // 清掉常驻进度，下面改用 5 秒摘要
+
+    // 进度窗口同步收尾：写一句总结，让窗口里能看到最终成功/失败数。
+    if (m_aiProgressDlg != nullptr) {
+        QString sSummary = tr("AI 打标结束：成功 %1 个，失败 %2 个，跳过 %3 个")
+                               .arg(nSucceeded).arg(nFailed).arg(nSkipped);
+        if (nUnprocessed > 0)
+            sSummary += tr("，未处理 %1 个").arg(nUnprocessed);
+        m_aiProgressDlg->setTaggingFinished(sSummary);
+        // 留 2 秒让用户看清结果，再自动隐藏（用户随时可从状态栏重新打开）
+        m_aiProgressDlg->scheduleAutoHide(2000);
+    }
+
     // 一个都没成功且有错误：说明环境仍有问题，下次点 AI 时重新检查/安装
     if (nSucceeded == 0 && !sFirstError.isEmpty())
         m_aiEnvReady = false;

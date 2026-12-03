@@ -600,9 +600,24 @@ void FormPageProgressInfo::onRecvProgress(const QString &sProcessedFilePath)
     // 只保留"当前正在处理的文件"一行，不再往文本框里追加几十万行。
     // 注意：这里**不再**自动展开/选中目录 —— 树保持用户自己的展开状态，
     // 需要看哪个分支由用户手动展开。
-    m_sCurrentFile = sProcessedFilePath;
-    if (m_bAiMode)
+    if (m_bAiMode) {
+        // AI 模式：sendProcessInfo 是"路径 + 处理结果"的整行，只写进日志区；
+        // "当前文件"由 setAiCurrentFile 单独维护（纯路径），否则状态栏那行
+        // 会变成"路径    标签1,标签2"，路径和结果混在一起看不清。
         appendAILog(sProcessedFilePath);
+        updateStatusLabel();
+        return;
+    }
+
+    m_sCurrentFile = sProcessedFilePath;
+    updateStatusLabel();
+}
+
+void FormPageProgressInfo::setAiCurrentFile(const QString &sFilePath)
+{
+    if (!m_bAiMode || sFilePath.isEmpty())
+        return;
+    m_sCurrentFile = sFilePath;
     updateStatusLabel();
 }
 

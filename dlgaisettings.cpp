@@ -289,6 +289,10 @@ DlgAiSettings::DlgAiSettings(QWidget *parent)
     ollamaForm->addRow(tr("模型模板："), m_ollamaTemplate);
     ollamaForm->addRow(tr("文本模型："), m_ollamaTextModel);
     ollamaForm->addRow(tr("视觉模型："), m_ollamaImageModel);
+    m_ollamaModelsDir = new QLineEdit(ollamaBox);
+    m_ollamaModelsDir->setPlaceholderText(
+        tr("留空 = 自动（便携包 ai/models → 已有模型的目录 → 用户目录）"));
+    ollamaForm->addRow(tr("模型目录："), m_ollamaModelsDir);
     mainLayout->addWidget(ollamaBox);
 
     // ---------- 云端 API ----------
@@ -391,6 +395,7 @@ AiSettings DlgAiSettings::settings() const
     a.timeoutSec = m_timeout->value();
     a.ollamaTextModel = m_ollamaTextModel->currentText().trimmed();
     a.ollamaImageModel = m_ollamaImageModel->currentText().trimmed();
+    a.ollamaModelsDir = m_ollamaModelsDir->text().trimmed();
     a.apiTextModel = m_apiTextModel->currentText().trimmed();
     a.apiImageModel = m_apiImageModel->currentText().trimmed();
     return a;
@@ -415,6 +420,7 @@ void DlgAiSettings::loadFrom(const AiSettings &a)
     m_ollamaImageModel->addItems(ot.imageModels);
     m_ollamaTextModel->setCurrentText(a.ollamaTextModel);
     m_ollamaImageModel->setCurrentText(a.ollamaImageModel);
+    m_ollamaModelsDir->setText(a.ollamaModelsDir);
 
     // 回填模板里的模型候选，但保留用户上次保存的值（即使它不在候选里）。
     const ApiTemplate *t = findApiTemplate(a.apiBase);

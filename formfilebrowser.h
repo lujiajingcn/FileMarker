@@ -11,7 +11,7 @@
 
 class QToolButton;
 class QMenu;
-class AiPrepareProgressDialog;
+class AiProgressDialog;
 
 #include "sqliteoperation.h"
 #include "threadsearch.h"
@@ -120,8 +120,13 @@ public slots:
     // 结束信号带上统计与首个错误，便于界面提示失败原因
     void onRecvAddLabelByAIFinish(int nSucceeded, int nFailed, int nSkipped,
                                   const QString &sFirstError, int nUnprocessed);
-    /** 重新弹出准备阶段的浮动进度窗口；返回 true 表示成功弹出，false 表示当前没有进行中的准备任务 */
-    bool showAiPrepareDialog();
+    /**
+    * 重新弹出 AI 进度窗口：
+    *  - 环境准备中：显示下载/预热进度
+    *  - 打标中：显示已处理数、当前文件完整路径、逐个文件的结果
+    * 两者都没有时返回 false（此时应提示"没有进行中的 AI 任务"）。
+    */
+    bool showAiProgressDialog();
     // AI 打标分两步：先自动准备环境（缺什么装什么），成功后自动开始打标
     void startAiPrepare(const QStringList &qLFiles, const QStringList &qLDirs);
 
@@ -130,8 +135,18 @@ public:
     void invalidateAiEnvironment();
 
 private:
-    void startAiTagging(const QStringList &qLFiles, const QStringList &qLDirs);
+    /**
+    * 开始 AI 打标。
+    * bJustPrepared：是否刚刚走完"环境准备"阶段。
+    *   true  → 同一轮，日志区保留准备阶段的下载输出；
+    *   false → 新一轮（环境本就绪、没做准备），日志区要清空，
+    *           否则上一轮的逐文件结果会和这一轮混在一起。
+    */
+    void startAiTagging(const QStringList &qLFiles, const QStringList &qLDirs,
+                        bool bJustPrepared = false);
     void onAiPrepareFinished(bool bOk, const QString &sError);
+    /** 取得 AI 进度浮动窗口（没有就建，准备与打标两个阶段共用同一个） */
+    AiProgressDialog *ensureAiProgressDialog();
 
     void onRecvLabelsGeneratedByAI(const QString &sLabels);
 
@@ -231,7 +246,8 @@ private:
     ThreadTraverseDirs  *m_threadTraverseDirs;  // 遍历选中文件夹中全部文件的线程
     ThreadAddTagByAI    *m_threadAddLabelByAI;  // AI 自动生成标签的线程
     ThreadAIPrepare      *m_threadAiPrepare = nullptr;  // AI 依赖自动安装线程
-    AiPrepareProgressDialog *m_aiPrepareDlg = nullptr;   // 下载模型的浮动进度窗口（非模态，不切页面）
+    AiProgressDialog *m_aiProgressDlg = nullptr;   // AI 进度浮动窗口（准备 + 打标两阶段共用）
+    bool                  m_bAiProgressStarted = false;    // 本次运行是否启动过 AI 任务（决定能否回看结果）
     bool                  m_aiEnvReady = false;         // 本次运行是否已确认 AI 环境就绪
     AiSettings            m_aiSettingsSnapshot;         // 上次准备环境时的配置（变了要重检）
     QStringList           m_pendingAiFiles;             // 环境准备好后要处理的文件

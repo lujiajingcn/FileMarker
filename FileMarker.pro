@@ -37,7 +37,7 @@ SOURCES += \
     dirprogresstracker.cpp \
     paralleldirtraverser.cpp \
         adsoperation.cpp \
-        aiprepareprogressdialog.cpp \
+        aiprogressdialog.cpp \
         dlgaisettings.cpp \
         aisettings.cpp \
         common.cpp \
@@ -83,7 +83,7 @@ HEADERS += \
     dirprogresstracker.h \
     paralleldirtraverser.h \
         adsoperation.h \
-        aiprepareprogressdialog.h \
+        aiprogressdialog.h \
         dlgaisettings.h \
         aisettings.h \
         common.h \

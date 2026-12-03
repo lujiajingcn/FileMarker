@@ -50,7 +50,7 @@ private:
     /** 预热本次要用到的模型：冷加载 6GB 视觉模型需 4 分钟以上，超过单文件超时。 */
     bool stepWarmup(const QString &sPython, QString *psError);
 
-    /** 把本地 Ollama 的模型目录指向 E:\models（进程级 + 用户级持久），并创建目录。 */
+    /** 把本地 Ollama 的模型目录指向解析出来的目录（进程级 + 用户级持久），并创建目录。 */
     bool ensureOllamaModelsDir();
     /** 结束已在运行的 ollama 并以新环境重启，让 OLLAMA_MODELS 生效。 */
     bool restartOllamaServer(const QString &sOllama, QString *psError);
@@ -77,6 +77,7 @@ private:
     bool        m_bNeedTextModel = true;
     bool        m_bNeedImageModel = true;
     bool        m_bModelsDirChanged = false;   // 本次是否改写了 OLLAMA_MODELS（需要重启服务）
+    QString     m_sModelsDir;         // 本次使用的 Ollama 模型目录（绝对路径）
     QString     m_sTextModel;
     QString     m_sImageModel;
     AiSettings  m_ai;              // 本次准备使用的服务端配置（本地 / 云端）

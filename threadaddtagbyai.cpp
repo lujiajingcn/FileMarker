@@ -244,6 +244,9 @@ bool ThreadAddTagByAI::addTag(const QFileInfo& info)
         return true;
 
     const QString filePath = info.filePath();
+    // 上报"当前正在处理的文件"：状态栏那行放不下完整路径，
+    // 进度窗口用它显示全路径（可复制）。
+    emit sendCurrentFile(filePath);
     if (!isAiSupportedFile(filePath)) {
         // 不支持的类型（mp4/mobi/epub/zip…）不启动 Python：以前每个都白跑一次进程，
         // 脚本对非图片返回空标签还被算成"成功"，成功率虚高。
@@ -302,10 +305,24 @@ bool ThreadAddTagByAI::addTag(const QFileInfo& info)
         env.insert(QStringLiteral("FM_AI_API_KEY"), m_ai.apiKey);
         if (!m_ai.apiProxy.isEmpty())
             env.insert(QStringLiteral("FM_AI_API_PROXY"), m_ai.apiProxy);
+    } else {
+        // 本地模式：把 ollama.exe 的绝对路径和模型目录告诉脚本。
+        // 便携包内置的 ollama.exe 不在 PATH 里，脚本要靠这个变量才能自己起服务。
+        const QString sOllama = Utility::resolveOllamaExe();
+        if (!sOllama.isEmpty())
+            env.insert(QStringLiteral("FM_AI_OLLAMA_EXE"), sOllama);
+        const QString sModels = Utility::resolveOllamaModelsDir(m_ai.ollamaModelsDir);
+        if (!sModels.isEmpty())
+            env.insert(QStringLiteral("OLLAMA_MODELS"), sModels);
     }
 
-    // 先后尝试常见解释器名，避免环境里只有 python3 / py 而没有 python 时静默跳过。
-    static const QStringList interpreters = { "python", "python3", "py" };
+    // 解释器候选：便携包内置的 Python 优先（离线包要能在一台没装 Python 的机器上直接跑），
+    // 其次依次尝试常见解释器名，避免环境里只有 python3 / py 时静默跳过。
+    QStringList interpreters;
+    const QString sPortablePy = Utility::portablePythonExe();
+    if (!sPortablePy.isEmpty())
+        interpreters << sPortablePy;
+    interpreters << QStringLiteral("python") << QStringLiteral("python3") << QStringLiteral("py");
     QProcess proc;
     proc.setProcessEnvironment(env);
 

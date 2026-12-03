@@ -42,6 +42,8 @@ private:
     QComboBox *m_ollamaTemplate = nullptr;
     QComboBox *m_ollamaTextModel = nullptr;
     QComboBox *m_ollamaImageModel = nullptr;
+    // 模型存放目录：留空 = 自动解析（便携包 ai/models → 已有模型的目录 → AppData）。
+    QLineEdit *m_ollamaModelsDir = nullptr;
 
     // 三者都是可编辑下拉框：既有模板可快速选，也能手动填写任意 OpenAI 兼容地址/模型。
     QComboBox *m_apiBase = nullptr;

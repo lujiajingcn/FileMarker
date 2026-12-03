@@ -23,6 +23,12 @@ struct AiSettings
     QString ollamaTextModel  = QStringLiteral("qwen2.5:7b");
     QString ollamaImageModel = QStringLiteral("qwen2.5vl:7b");
 
+    /**
+     * 本地 Ollama 的模型存放目录（对应 OLLAMA_MODELS）。
+     * 留空 = 自动解析（便携包 ai/models → 已有模型的 E:\models → 用户 AppData）。
+     */
+    QString ollamaModelsDir;
+
     QString apiTextModel;                           // 例如 deepseek-chat / qwen-plus
     QString apiImageModel;                          // 例如 qwen-vl-max（没有可留空）
 

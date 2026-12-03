@@ -64,6 +64,8 @@ public:
     void beginAITask();
     /** AI 打标进度：每处理完一个文件（成功/失败/跳过）加一。 */
     void setAIProgress(int nDone);
+    /** AI 打标：当前正在处理的文件（纯路径，不含标签/失败原因） */
+    void setAiCurrentFile(const QString &sFilePath);
 
 signals:
     void sendStop();                          // 全局停止（保留原来的停止按钮）
