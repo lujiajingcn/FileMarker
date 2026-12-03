@@ -300,6 +300,12 @@ bool ThreadAddTagByAI::addTag(const QFileInfo& info)
     env.insert(QStringLiteral("FM_AI_TEXT_MODEL"), m_ai.textModel());
     env.insert(QStringLiteral("FM_AI_IMAGE_MODEL"), m_ai.imageModel());
     env.insert(QStringLiteral("FM_AI_TIMEOUT"), QString::number(m_ai.timeoutSec));
+    // 模型加载（冷启动）用独立预算，不占用用户的单文件超时。
+    // 无独显机器加载 7B 模型实测 220 秒，用单文件超时（默认 120/200）必然超时。
+    env.insert(QStringLiteral("FM_AI_LOAD_TIMEOUT"), QString::number(m_ai.loadTimeoutSec));
+    // 模型在内存里保活 30 分钟：打标是一个文件一个进程连续跑的，
+    // 默认 5 分钟保活会在批次中途卸载模型，导致下一个文件又要冷加载。
+    env.insert(QStringLiteral("FM_AI_KEEP_ALIVE"), QStringLiteral("30m"));
     if (m_ai.isApi()) {
         env.insert(QStringLiteral("FM_AI_API_BASE"), m_ai.apiBase);
         env.insert(QStringLiteral("FM_AI_API_KEY"), m_ai.apiKey);
@@ -340,12 +346,14 @@ bool ThreadAddTagByAI::addTag(const QFileInfo& info)
         return false;   // 解释器都没有，继续试其它文件没有意义
     }
 
-    // 轮询等待，使“停止”按钮能及时生效。上限跟随设置里的单文件超时（留 30 秒
-    // 给 Python 启动/JSON 解析），不再写死 120 秒——用户调到 300 秒时也生效。
+    // 轮询等待，使“停止”按钮能及时生效。
+    // 总上限 = 模型加载预算 + 推理预算 + 30 秒余量（Python 启动/JSON 解析）。
+    // 以前只按单文件超时算，模型冷加载那一段就被算进去了，
+    // 结果是"模型还在加载"被判成"文件处理超时"。
     bool finished = false;
     int waited = 0;
     const int pollMs = 500;
-    const int maxMs = qMax(180000, (m_ai.timeoutSec + 30) * 1000);
+    const int maxMs = (m_ai.loadTimeoutSec + m_ai.timeoutSec + 30) * 1000;
     while (!finished) {
         if (TraverseDirectory::isStopped()) {
             proc.kill();

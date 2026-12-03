@@ -3,6 +3,7 @@
 
 #include <QThread>
 #include <QStringList>
+#include <QProcessEnvironment>
 
 #include <atomic>
 
@@ -57,7 +58,8 @@ private:
 
     /** 运行一个命令，把输出逐行发成日志；nTimeoutMs<=0 表示不限时（大模型下载）。 */
     bool runTool(const QString &sProgram, const QStringList &args, int nTimeoutMs,
-                 QString *psError, const QString &sStage = QString());
+                 QString *psError, const QString &sStage = QString(),
+                 const QProcessEnvironment *pEnv = nullptr);
     /** 运行命令并返回合并后的输出（用于 ollama list 这类需要读取结果的命令）。 */
     QString runCapture(const QString &sProgram, const QStringList &args, int nTimeoutMs);
 

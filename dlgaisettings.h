@@ -8,6 +8,7 @@
 class QComboBox;
 class QLineEdit;
 class QLabel;
+class QPushButton;
 class QRadioButton;
 class QSpinBox;
 
@@ -33,6 +34,7 @@ private:
     void applyApiTemplate(int index);
     void applyOllamaTemplate(int index);
     void testConnection();
+    void warmupModels();
     bool validate(QString *psError) const;
 
     QRadioButton *m_rbOllama = nullptr;
@@ -53,7 +55,10 @@ private:
     QComboBox *m_apiImageModel = nullptr;
 
     QSpinBox  *m_timeout = nullptr;
+    QSpinBox  *m_loadTimeout = nullptr;
+    QPushButton *m_btnWarmup = nullptr;
     QLabel    *m_testResult = nullptr;
+    QLabel    *m_warmupResult = nullptr;
 
     AiSettings m_loaded;
 };

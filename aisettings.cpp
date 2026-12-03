@@ -29,6 +29,10 @@ AiSettings AiSettings::load()
     a.apiProxy = readTrimmed(settings, QStringLiteral("apiProxy"), QString());
     a.timeoutSec = settings.value(QStringLiteral("timeout"), 120).toInt();
     a.timeoutSec = qBound(10, a.timeoutSec, 600);
+    // 模型加载超时：默认 600 秒。无独显机器加载 7B 模型实测 220 秒左右，
+    // 给足余量；上限 1800 秒防止用户设成天荒地老。
+    a.loadTimeoutSec = settings.value(QStringLiteral("loadTimeout"), 600).toInt();
+    a.loadTimeoutSec = qBound(60, a.loadTimeoutSec, 1800);
 
     // 本地模型默认值可以用环境变量覆盖（测试/调试时很方便）
     a.ollamaTextModel = readTrimmed(settings, QStringLiteral("ollamaTextModel"),
@@ -58,6 +62,7 @@ void AiSettings::save() const
     settings.setValue(QStringLiteral("apiKey"), apiKey);
     settings.setValue(QStringLiteral("apiProxy"), apiProxy);
     settings.setValue(QStringLiteral("timeout"), timeoutSec);
+    settings.setValue(QStringLiteral("loadTimeout"), loadTimeoutSec);
     settings.setValue(QStringLiteral("ollamaTextModel"), ollamaTextModel);
     settings.setValue(QStringLiteral("ollamaImageModel"), ollamaImageModel);
     settings.setValue(QStringLiteral("ollamaModelsDir"), ollamaModelsDir);
@@ -74,6 +79,7 @@ bool AiSettings::operator==(const AiSettings &other) const
            && apiKey == other.apiKey
            && apiProxy == other.apiProxy
            && timeoutSec == other.timeoutSec
+           && loadTimeoutSec == other.loadTimeoutSec
            && ollamaTextModel == other.ollamaTextModel
            && ollamaImageModel == other.ollamaImageModel
            && ollamaModelsDir == other.ollamaModelsDir

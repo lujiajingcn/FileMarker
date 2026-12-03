@@ -121,7 +121,8 @@ QString ThreadAIPrepare::runCapture(const QString &sProgram, const QStringList &
 }
 
 bool ThreadAIPrepare::runTool(const QString &sProgram, const QStringList &args, int nTimeoutMs,
-                              QString *psError, const QString &sStage)
+                              QString *psError, const QString &sStage,
+                              const QProcessEnvironment *pEnv)
 {
     if (m_bStop) {
         if (psError != nullptr)
@@ -134,6 +135,10 @@ bool ThreadAIPrepare::runTool(const QString &sProgram, const QStringList &args, 
 
     QProcess proc;
     proc.setProcessChannelMode(QProcess::MergedChannels);
+    // 需要自定义环境时（如给预热脚本传 FM_AI_LOAD_TIMEOUT）才覆盖，
+    // 否则沿用系统环境。
+    if (pEnv != nullptr)
+        proc.setProcessEnvironment(*pEnv);
     proc.start(sProgram, args);
     if (!proc.waitForStarted(15000)) {
         if (psError != nullptr)
@@ -476,6 +481,19 @@ bool ThreadAIPrepare::ensureOllamaModelsDir()
     log(tr("Ollama 模型保存目录：%1").arg(sNative));
     m_bModelsDirChanged = bConfigChanged;
     m_sModelsDir = sDir;
+
+    // 另外设置两个服务端环境变量（与 OLLAMA_MODELS 同理）：
+    //   - OLLAMA_LOAD_TIMEOUT：模型冷启动的服务端超时，默认 5 分钟。
+    //     无独显机器加载 7B 模型实测 207~321 秒，会超过默认 5 分钟，
+    //     服务端先放弃并返回 "timed out waiting for llama runner to start"。
+    //     注意：**请求体里没有 load_timeout 字段**（服务端会静默忽略），
+    //     真正生效的只有这个进程环境变量。
+    //   - OLLAMA_KEEP_ALIVE：模型在内存里的保活时长，默认 5 分钟太短 ——
+    //     打标是"一个文件一个进程"连续跑的，中途卸载就得重新冷加载。
+    const int nLoadTimeoutSec = qBound(60, m_ai.loadTimeoutSec, 1800);
+    qputenv("OLLAMA_LOAD_TIMEOUT", QByteArray::number(nLoadTimeoutSec) + "s");
+    qputenv("OLLAMA_KEEP_ALIVE", QByteArray("30m"));
+    log(tr("Ollama 加载超时：%1 秒；模型保活：30 分钟").arg(nLoadTimeoutSec));
     return true;
 }
 
@@ -567,6 +585,17 @@ bool ThreadAIPrepare::stepOllamaServe(const QString &sOllama, QString *psError)
         // 只有当我们刚改过配置时才需要重启，避免每次打标都打断服务。
         if (m_bModelsDirChanged) {
             return restartOllamaServer(sOllama, psError);
+        }
+        // 服务端 OLLAMA_LOAD_TIMEOUT 默认 5 分钟：已经在跑的服务是用户自己
+        // 启动的（托盘/命令行），拿不到我们刚设的进程级环境变量。
+        // 冷加载超过 5 分钟时服务端会先放弃，所以这里提前提醒用户重启。
+        const int nNeed = qBound(60, m_ai.loadTimeoutSec, 1800);
+        if (nNeed > 300) {
+            log(tr("提示：当前 Ollama 服务不是本程序启动的，"
+                   "其加载超时仍是默认的 5 分钟。"));
+            log(tr("若模型加载失败（提示 timed out waiting for llama runner to start），"
+                   "请退出 Ollama 托盘程序后重新打标，让本程序用 %1 秒的加载超时启动它。")
+                    .arg(nNeed));
         }
         log(tr("Ollama 服务已在运行"));
         return true;
@@ -661,9 +690,20 @@ bool ThreadAIPrepare::stepWarmup(const QString &sPython, QString *psError)
         emit sendStage(tr("预热模型 %1…").arg(sModel));
         log(tr("正在预热模型 %1（首次加载大模型可能需要几分钟，可点【停止预热】取消）")
                 .arg(sModel));
+
+        // 预热用独立的加载预算（不占用用户的单文件超时）：
+        // 冷加载 7B 模型实测 220 秒，用单文件超时（默认 120 秒）必然超时。
+        QProcessEnvironment env = QProcessEnvironment::systemEnvironment();
+        env.remove("PYTHONHOME");
+        env.remove("PYTHONPATH");
+        env.insert(QStringLiteral("FM_AI_PROVIDER"), QStringLiteral("ollama"));
+        env.insert(QStringLiteral("FM_AI_LOAD_TIMEOUT"), QString::number(m_ai.loadTimeoutSec));
+        env.insert(QStringLiteral("FM_AI_KEEP_ALIVE"), QStringLiteral("30m"));
+
         QString sWarmError;
         if (runTool(sPython, QStringList() << sScript << QStringLiteral("--warmup") << sModel,
-                    7 * 60 * 1000, &sWarmError, tr("预热模型 %1…").arg(sModel))) {
+                    (m_ai.loadTimeoutSec + 60) * 1000, &sWarmError, tr("预热模型 %1…").arg(sModel),
+                    &env)) {
             log(tr("模型 %1 已就绪，后续推理会快很多").arg(sModel));
         } else {
             if (m_bStop) {

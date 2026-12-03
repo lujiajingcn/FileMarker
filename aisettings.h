@@ -20,6 +20,15 @@ struct AiSettings
     QString apiProxy;                               // 可选：http://127.0.0.1:7890
     int     timeoutSec = 120;
 
+    /**
+     * 模型加载（冷启动）超时上限，单位秒。
+     *
+     * 与 timeoutSec 分开的原因：把几 GB 的模型读进内存，无独显机器实测要
+     * 200 多秒；而模型就绪后的推理只要几秒。两者混用一个预算的话，
+     * 用户把「单文件超时」调到 200 秒，冷启动必然超时。
+     */
+    int     loadTimeoutSec = 600;
+
     QString ollamaTextModel  = QStringLiteral("qwen2.5:7b");
     QString ollamaImageModel = QStringLiteral("qwen2.5vl:7b");
 

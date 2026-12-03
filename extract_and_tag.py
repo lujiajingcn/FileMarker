@@ -35,6 +35,22 @@ try:
 except ValueError:
     TIMEOUT = 120
 
+# 模型加载（冷启动）与文件推理是两个不同的耗时，必须分开预算：
+#   - 加载：把几 GB 的模型读进内存，无独显的机器实测要 200 多秒；
+#   - 推理：模型已在内存里，生成几个标签只要几秒。
+# 单文件超时只应该管推理，所以这里给加载单独一个更宽松的上限，
+# 否则用户把「单文件超时」调到 200 秒，冷加载必然超时。
+try:
+    LOAD_TIMEOUT = max(60, min(1800, int(os.environ.get("FM_AI_LOAD_TIMEOUT", "600"))))
+except ValueError:
+    LOAD_TIMEOUT = 600
+
+# 模型在内存里待多久（Ollama 默认 5 分钟就卸载）。
+# 打标是"一个文件一个进程"连续跑的，中间隔几分钟就会把模型卸掉，
+# 下一个文件又要重新冷加载 200 多秒 —— 典型表现就是"第一次成功、第二次超时"。
+# 这里默认保活 30 分钟，让整个批次共用一次加载。
+KEEP_ALIVE = (os.environ.get("FM_AI_KEEP_ALIVE") or "30m").strip() or "30m"
+
 OLLAMA_URL = "http://localhost:11434"
 
 # 某些网络会拦截 SNI=api.deepseek.com 的 TLS 握手（现象：连接被 reset 10054）。
@@ -105,11 +121,21 @@ def start_ollama_llm(commond):
     if OLLAMA_EXE:
         cmd[0] = OLLAMA_EXE
     try:
+        # 服务端环境变量（只有启动 ollama serve 的这一方才有效）：
+        #   - OLLAMA_LOAD_TIMEOUT：默认 5 分钟，无独显机器加载 7B 模型要 200~320 秒，
+        #     超过 5 分钟服务端会先放弃并返回
+        #     "timed out waiting for llama runner to start"。
+        #   - OLLAMA_KEEP_ALIVE：默认 5 分钟太短，打标批次中途卸载就得重新冷加载。
+        # 注意：请求体里没有 load_timeout 字段（服务端静默忽略），只有环境变量管用。
+        env = os.environ.copy()
+        env["OLLAMA_LOAD_TIMEOUT"] = "%ds" % LOAD_TIMEOUT
+        env["OLLAMA_KEEP_ALIVE"] = KEEP_ALIVE
         process = subprocess.Popen(
             cmd,
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
             start_new_session=True,
+            env=env,
         )
         print(f"Ollama 服务已尝试启动，进程 ID: {process.pid}", file=sys.stderr)
         time.sleep(3)
@@ -150,18 +176,26 @@ def is_model_available(model, url=OLLAMA_URL):
 
 
 def _ollama_generate(payload, timeout=None):
-    """调用 Ollama /api/generate（流式多行 JSON），把 response 拼起来。"""
+    """调用 Ollama /api/generate（流式多行 JSON），把 response 拼起来。
+
+    超时分两层：
+      - 加载：模型不在内存时要先把权重读进来，无独显机器实测 200 多秒，
+        用 LOAD_TIMEOUT 单独兜底，不占用用户的「单文件超时」预算；
+      - 推理：模型已在内存，用 TIMEOUT（即用户设置的单文件超时）。
+    """
     nTimeout = TIMEOUT if timeout is None else timeout
+    # keep_alive：让模型在内存里多待一会儿，别在批次中途被卸载。
+    payload = dict(payload)
+    payload.setdefault("keep_alive", KEEP_ALIVE)
     try:
-        # 用 (连接, 读取) 双超时：首次加载 6GB 视觉模型时读取会等几分钟，
-        # 分开设才能给出"模型加载慢"而不是笼统的超时。
+        # 用 (连接, 读取) 双超时：分开设才能给出"模型加载慢"而不是笼统的超时。
         r = requests.post(f"{OLLAMA_URL}/api/generate", json=payload,
                           stream=True, timeout=(10, nTimeout))
     except Timeout:
         raise RuntimeError(
-            "Ollama 响应超时（%d 秒）：首次加载大模型可能较慢，"
-            "建议先在 AI 打标设置里预热模型，或改用更小的视觉模型（如 qwen2.5vl:3b）"
-            % nTimeout)
+            "模型推理超时（%d 秒）：模型已加载，但生成标签太慢。\n"
+            "可尝试：调大【AI 打标设置】里的「单文件超时」，"
+            "或改用更小的模型（如 qwen2.5vl:3b）。" % nTimeout)
     full_resp = ""
     for line in r.iter_lines():
         if not line:
@@ -187,9 +221,27 @@ def build_text_prompt(text):
 IMAGE_PROMPT = "请为下面的图片生成3个中文标签，标签要简短、概括核心内容，并用,分隔："
 
 
+def is_model_loaded(model, url=OLLAMA_URL):
+    """检查模型当前是否已驻留在 Ollama 内存里。
+
+    /api/ps 只列出「已加载」的模型。冷加载要 200 多秒，所以能复用就复用。
+    """
+    try:
+        r = requests.get(f"{url}/api/ps", timeout=5)
+        if r.status_code != 200:
+            return False
+        names = [m.get("name", "") for m in r.json().get("models", [])]
+        return any(model == n or model.startswith(n + ":") or n.startswith(model + ":")
+                   for n in names)
+    except Exception:
+        return False
+
+
 def warmup_model(model):
     """把模型预先加载进 Ollama 内存：冷加载 6GB 视觉模型实测约 260 秒，
     远超过单文件超时；预热后每张图推理只要 2~3 秒。
+
+    这里用 LOAD_TIMEOUT（加载专用上限），不占用用户的「单文件超时」预算。
     """
     t0 = time.time()
     payload = {
@@ -197,10 +249,15 @@ def warmup_model(model):
         "prompt": "hi",
         "stream": False,
         "options": {"temperature": 0.3, "num_predict": 1},
+        "keep_alive": KEEP_ALIVE,
+        # 注意：这里**不能**传 "load_timeout"。Ollama 的 GenerateRequest
+        # 没有这个字段，服务端会静默忽略（实测带与不带耗时差异 <2%）。
+        # 真正能放宽的是服务端进程的环境变量 OLLAMA_LOAD_TIMEOUT（默认 5m），
+        # 那只能由启动 ollama serve 的一方设置 —— 见 threadaiprepare.cpp。
     }
     try:
         r = requests.post(f"{OLLAMA_URL}/api/generate", json=payload,
-                          timeout=(10, 600))
+                          timeout=(10, LOAD_TIMEOUT))
         if r.status_code != 200:
             return {"ok": False, "model": model,
                     "error": "Ollama 返回 HTTP %d" % r.status_code}
@@ -208,12 +265,36 @@ def warmup_model(model):
                 "seconds": round(time.time() - t0, 1)}
     except Timeout:
         return {"ok": False, "model": model,
-                "error": "预热超时（600 秒），请检查 Ollama 服务与模型文件"}
+                "error": "预热超时（%d 秒），请检查 Ollama 服务与模型文件" % LOAD_TIMEOUT}
     except Exception as e:
         return {"ok": False, "model": model, "error": "%s: %s" % (type(e).__name__, e)}
 
 
+def ensure_model_loaded(model):
+    """确保模型已驻留内存，返回 (是否冷加载, 加载耗时秒)。
+
+    这是「加载」与「推理」的分界点：
+      - 冷加载走 LOAD_TIMEOUT，宽松，不受用户的单文件超时限制；
+      - 加载完成后，真正的推理才用单文件超时计时。
+    """
+    if is_model_loaded(model):
+        return False, 0.0
+
+    print("模型 %s 未驻留，正在加载（最多 %d 秒）…" % (model, LOAD_TIMEOUT), file=sys.stderr)
+    r = warmup_model(model)
+    if not r.get("ok"):
+        raise RuntimeError(
+            "模型加载失败：%s\n"
+            "加载用时预算 %d 秒（与单文件超时分开计算）。\n"
+            "常见原因：内存不足（无独显时 7B 模型需约 8GB）、磁盘慢、模型文件损坏。\n"
+            "可尝试：改用更小的模型（如 qwen2.5vl:3b）、关闭占内存的程序，"
+            "或调大【AI 打标设置】里的「模型加载超时」。"
+            % (r.get("error", "未知错误"), LOAD_TIMEOUT))
+    return True, r.get("seconds", 0.0)
+
+
 def tag_text_ollama(text):
+    ensure_model_loaded(TEXT_MODEL)
     payload = {
         "model": TEXT_MODEL,
         "prompt": build_text_prompt(text),
@@ -228,6 +309,7 @@ def tag_image_ollama(file_path):
             b64 = base64.b64encode(f.read()).decode("utf-8")
     except Exception as e:
         raise RuntimeError(f"读取图片失败：{e}")
+    ensure_model_loaded(IMAGE_MODEL)
     payload = {
         "model": IMAGE_MODEL,
         "prompt": IMAGE_PROMPT,

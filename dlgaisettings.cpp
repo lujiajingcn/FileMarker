@@ -29,6 +29,7 @@
 #include <QVBoxLayout>
 #include <QVector>
 
+#include <memory>
 #include <utility>
 
 namespace {
@@ -293,6 +294,22 @@ DlgAiSettings::DlgAiSettings(QWidget *parent)
     m_ollamaModelsDir->setPlaceholderText(
         tr("留空 = 自动（便携包 ai/models → 已有模型的目录 → 用户目录）"));
     ollamaForm->addRow(tr("模型目录："), m_ollamaModelsDir);
+
+    // 【预热模型】：把模型提前加载进 Ollama 内存。
+    // 没有这一步的话，第一次打标要等模型冷加载（本机实测 220 秒），
+    // 而"单文件超时"只该管推理阶段，两者混在一起必然超时。
+    auto *warmupRow = new QWidget(ollamaBox);
+    auto *warmupLayout = new QHBoxLayout(warmupRow);
+    warmupLayout->setContentsMargins(0, 0, 0, 0);
+    m_btnWarmup = new QPushButton(tr("预热模型"), warmupRow);
+    m_btnWarmup->setToolTip(tr("把文本/视觉模型预先加载进内存，避免首次打标时等待冷加载"));
+    m_warmupResult = new QLabel(warmupRow);
+    m_warmupResult->setWordWrap(true);
+    warmupLayout->addWidget(m_btnWarmup);
+    warmupLayout->addWidget(m_warmupResult, 1);
+    ollamaForm->addRow(QString(), warmupRow);
+    connect(m_btnWarmup, &QPushButton::clicked, this, &DlgAiSettings::warmupModels);
+
     mainLayout->addWidget(ollamaBox);
 
     // ---------- 云端 API ----------
@@ -347,11 +364,21 @@ DlgAiSettings::DlgAiSettings(QWidget *parent)
 
     // ---------- 通用 ----------
     auto *commonForm = new QFormLayout;
+    // 单文件超时：只管「模型已就绪之后的推理」耗时。
+    // 模型冷启动是另一回事（无独显机器实测 220 秒），由「模型加载超时」单独管，
+    // 否则用户把这个值调到 200 秒，冷启动必然超时。
     m_timeout = new QSpinBox(this);
     m_timeout->setRange(10, 600);
     m_timeout->setSuffix(tr(" 秒"));
-    m_timeout->setToolTip(tr("单次 API / 模型请求的超时时间"));
+    m_timeout->setToolTip(tr("单个文件推理的超时时间（从模型加载完成、开始生成标签时计时）"));
     commonForm->addRow(tr("单文件超时："), m_timeout);
+
+    m_loadTimeout = new QSpinBox(this);
+    m_loadTimeout->setRange(60, 1800);
+    m_loadTimeout->setSuffix(tr(" 秒"));
+    m_loadTimeout->setToolTip(tr("模型冷启动（把模型读进内存）的超时时间。\n"
+                                 "无独显机器加载 7B 模型约需 220 秒，默认 600 秒足够"));
+    commonForm->addRow(tr("模型加载超时："), m_loadTimeout);
     mainLayout->addLayout(commonForm);
 
     auto *hint = new QLabel(tr("提示：本地 Ollama 选「模型模板」、云端选「Base URL」模板，都会自动填充文本/视觉模型；"
@@ -393,6 +420,7 @@ AiSettings DlgAiSettings::settings() const
     a.apiKey = m_apiKey->text();
     a.apiProxy = m_apiProxy->text().trimmed();
     a.timeoutSec = m_timeout->value();
+    a.loadTimeoutSec = m_loadTimeout->value();
     a.ollamaTextModel = m_ollamaTextModel->currentText().trimmed();
     a.ollamaImageModel = m_ollamaImageModel->currentText().trimmed();
     a.ollamaModelsDir = m_ollamaModelsDir->text().trimmed();
@@ -409,6 +437,7 @@ void DlgAiSettings::loadFrom(const AiSettings &a)
     m_apiKey->setText(a.apiKey);
     m_apiProxy->setText(a.apiProxy);
     m_timeout->setValue(a.timeoutSec);
+    m_loadTimeout->setValue(a.loadTimeoutSec);
 
     // 本地 Ollama：按已保存的模型反查模板并回填候选，但保留用户自定义值。
     const int nOllamaTpl = findOllamaTemplateIndex(a.ollamaTextModel, a.ollamaImageModel);
@@ -610,4 +639,145 @@ void DlgAiSettings::testConnection()
 
     m_testResult->setText(sMsg);
     m_testResult->setStyleSheet(QStringLiteral("color:#b42318;"));
+}
+
+/**
+ * 【预热模型】：把文本/视觉模型预先加载进 Ollama 内存。
+ *
+ * 为什么需要它：模型冷启动（把 6GB 权重读进内存）在无独显机器上要 220 秒左右，
+ * 而「单文件超时」只该管推理阶段。第一次打标若没预热，就会被误判成推理超时。
+ *
+ * 冷加载要几分钟，所以必须异步跑，不能卡住对话框。
+ */
+void DlgAiSettings::warmupModels()
+{
+    if (m_rbApi->isChecked()) {
+        m_warmupResult->setText(tr("云端 API 模式无需预热"));
+        m_warmupResult->setStyleSheet(QStringLiteral("color:#666;"));
+        return;
+    }
+
+    const QString sText = m_ollamaTextModel->currentText().trimmed();
+    const QString sImage = m_ollamaImageModel->currentText().trimmed();
+    if (sText.isEmpty() && sImage.isEmpty()) {
+        m_warmupResult->setText(tr("请先填写模型名"));
+        m_warmupResult->setStyleSheet(QStringLiteral("color:#b42318;"));
+        return;
+    }
+
+    const QString sScript = Utility::aiScriptPath();
+    if (sScript.isEmpty()) {
+        m_warmupResult->setText(tr("找不到 AI 脚本 extract_and_tag.py"));
+        m_warmupResult->setStyleSheet(QStringLiteral("color:#b42318;"));
+        return;
+    }
+
+    // 收集要预热的模型（去重）：文本/视觉模型只预热实际填了的那些。
+    QStringList qLModels;
+    for (const QString &sModel : {sText, sImage}) {
+        if (!sModel.isEmpty() && !qLModels.contains(sModel))
+            qLModels << sModel;
+    }
+
+    m_btnWarmup->setEnabled(false);
+    m_warmupResult->setText(tr("正在预热 %1 个模型（首次可能需要几分钟）…").arg(qLModels.size()));
+    m_warmupResult->setStyleSheet(QStringLiteral("color:#666;"));
+
+    // 加载预算是独立的一份（不占用用户的单文件超时），这里直接用设置里的值。
+    const int nLoadTimeout = m_loadTimeout->value();
+
+    // 依次预热每个模型：一次只跑一个进程，避免多个模型同时抢内存
+    // （本机 16GB 内存，同时加载两个 7B 模型会直接失败）。
+    auto *pProc = new QProcess(this);
+    pProc->setProcessChannelMode(QProcess::MergedChannels);
+
+    QProcessEnvironment env = QProcessEnvironment::systemEnvironment();
+    env.remove("PYTHONHOME");
+    env.remove("PYTHONPATH");
+    env.insert(QStringLiteral("FM_AI_PROVIDER"), QStringLiteral("ollama"));
+    env.insert(QStringLiteral("FM_AI_LOAD_TIMEOUT"), QString::number(nLoadTimeout));
+    pProc->setProcessEnvironment(env);
+
+    // 找解释器：便携包内置的 Python 优先。
+    QStringList qLInterpreters;
+    const QString sPortablePy = Utility::portablePythonExe();
+    if (!sPortablePy.isEmpty())
+        qLInterpreters << sPortablePy;
+    qLInterpreters << QStringLiteral("python") << QStringLiteral("python3") << QStringLiteral("py");
+
+    QString sProg;
+    for (const QString &sCand : qLInterpreters) {
+        pProc->start(sCand, QStringList() << sScript << QStringLiteral("--warmup")
+                                         << qLModels.first());
+        if (pProc->waitForStarted(3000)) {
+            sProg = sCand;
+            break;
+        }
+        pProc->close();
+    }
+    if (sProg.isEmpty()) {
+        delete pProc;
+        m_btnWarmup->setEnabled(true);
+        m_warmupResult->setText(tr("未找到可用的 Python 解释器（python/python3/py）"));
+        m_warmupResult->setStyleSheet(QStringLiteral("color:#b42318;"));
+        return;
+    }
+
+    // 串行预热：用下标推进，一个模型跑完再跑下一个。
+    auto pIdx = std::make_shared<int>(0);
+    auto pModels = std::make_shared<QStringList>(qLModels);
+    auto pProgName = std::make_shared<QString>(sProg);
+    auto pFailed = std::make_shared<bool>(false);
+
+    connect(pProc, &QProcess::finished, this, [this, pProc, pIdx, pModels, pProgName, pFailed]() {
+        const QByteArray out = pProc->readAllStandardOutput();
+        QJsonParseError perr;
+        const QJsonDocument doc = QJsonDocument::fromJson(out, &perr);
+        QString sResult;
+        bool bThisOk = false;
+        if (perr.error == QJsonParseError::NoError && doc.isObject()) {
+            const QJsonObject obj = doc.object();
+            bThisOk = obj.value(QStringLiteral("ok")).toBool(false);
+            if (bThisOk) {
+                sResult = tr("%1 已就绪（%2 秒）")
+                              .arg(obj.value(QStringLiteral("model")).toString(),
+                                   obj.value(QStringLiteral("seconds")).toString());
+            } else {
+                sResult = tr("%1 预热失败：%2")
+                              .arg(obj.value(QStringLiteral("model")).toString(),
+                                   obj.value(QStringLiteral("error")).toString());
+            }
+        } else {
+            sResult = tr("预热失败：%1").arg(QString::fromUtf8(out).simplified().left(200));
+        }
+        if (!bThisOk)
+            *pFailed = true;
+
+        // 还有模型没预热就接着预热下一个
+        if (*pIdx < pModels->size()) {
+            const QString sNext = pModels->at((*pIdx)++);
+            m_warmupResult->setText(tr("%1；正在预热 %2…").arg(sResult, sNext));
+            m_warmupResult->setStyleSheet(QStringLiteral("color:#666;"));
+            pProc->start(*pProgName, QStringList() << QStringLiteral("--warmup") << sNext);
+            return;
+        }
+
+        m_warmupResult->setText(sResult);
+        m_warmupResult->setStyleSheet(*pFailed ? QStringLiteral("color:#b42318;")
+                                               : QStringLiteral("color:#1a7f37;"));
+        m_btnWarmup->setEnabled(true);
+        pProc->deleteLater();
+    });
+
+    connect(pProc, &QProcess::errorOccurred, this, [this, pProc](QProcess::ProcessError) {
+        m_warmupResult->setText(tr("预热失败：%1").arg(pProc->errorString()));
+        m_warmupResult->setStyleSheet(QStringLiteral("color:#b42318;"));
+        m_btnWarmup->setEnabled(true);
+        pProc->deleteLater();
+    });
+
+    // 启动第一个模型的预热
+    (*pIdx)++;
+    pProc->start(sProg, QStringList() << sScript << QStringLiteral("--warmup")
+                                      << qLModels.first());
 }
