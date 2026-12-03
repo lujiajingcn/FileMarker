@@ -54,7 +54,6 @@ private:
 
     QString m_sStage;
     int     m_nPercent = -1;   // -1 表示当前阶段没有可解析的百分比
-    bool    m_bMoved = false;
 };
 
 #endif // AIPREPAREPROGRESSDIALOG_H

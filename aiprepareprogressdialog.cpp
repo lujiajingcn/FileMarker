@@ -1,16 +1,16 @@
 #include "aiprepareprogressdialog.h"
 
-#include <QApplication>
 #include <QDir>
 #include <QLabel>
 #include <QPlainTextEdit>
 #include <QProgressBar>
 #include <QPushButton>
+#include <QRect>
 #include <QRegularExpression>
-#include <QScreen>
 #include <QShowEvent>
 #include <QVBoxLayout>
 #include <QHBoxLayout>
+#include <QtGlobal>
 
 AiPrepareProgressDialog::AiPrepareProgressDialog(QWidget *parent)
     : QDialog(parent)
@@ -68,20 +68,21 @@ AiPrepareProgressDialog::AiPrepareProgressDialog(QWidget *parent)
 void AiPrepareProgressDialog::showEvent(QShowEvent *event)
 {
     QDialog::showEvent(event);
-    if (m_bMoved)
+
+    // 居中到应用主窗口（而不是屏幕右上角）：点 AI 打标弹出的窗口出现在窗口中央，
+    // 一眼就能看到，也不会跑到别的显示器或被主窗口边缘挡住。
+    // 每次显示都重新居中：从状态栏【查看 AI 进度】重新打开时也回到中央。
+    QWidget *pHost = parentWidget() != nullptr ? parentWidget()->window() : nullptr;
+    if (pHost == nullptr || pHost == this)
         return;
-    m_bMoved = true;
-    // 只在首次显示时放到主窗口右侧，避免盖住文件列表主体
-    QScreen *screen = QApplication::screenAt(mapToGlobal(QPoint(0, 0)));
-    if (screen == nullptr)
-        screen = QApplication::primaryScreen();
-    if (screen == nullptr)
-        return;
-    const QRect avail = screen->availableGeometry();
-    QPoint pos(avail.right() - width() - 30, avail.top() + 60);
-    if (pos.x() < avail.left())
-        pos.setX(avail.left());
-    move(pos);
+
+    const QRect frame = pHost->frameGeometry();   // 含标题栏边框，才是用户看到的整块区域
+    int nX = frame.center().x() - width() / 2;
+    int nY = frame.center().y() - height() / 2;
+    // 主窗口很小时别让对话框整个跑到屏幕外
+    nX = qBound(frame.left(), nX, frame.right() - width());
+    nY = qBound(frame.top(), nY, frame.bottom() - height());
+    move(nX, nY);
 }
 
 void AiPrepareProgressDialog::reject()
