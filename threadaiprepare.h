@@ -47,6 +47,8 @@ private:
     bool stepOllama(QString *psOllama, QString *psError);
     bool stepOllamaServe(const QString &sOllama, QString *psError);
     bool stepModels(const QString &sOllama, QString *psError);
+    /** 预热本次要用到的模型：冷加载 6GB 视觉模型需 4 分钟以上，超过单文件超时。 */
+    bool stepWarmup(const QString &sPython, QString *psError);
 
     /** 把本地 Ollama 的模型目录指向 E:\models（进程级 + 用户级持久），并创建目录。 */
     bool ensureOllamaModelsDir();

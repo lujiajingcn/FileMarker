@@ -19,6 +19,7 @@
 #include <atomic>
 
 #include "common.h"
+#include "utility.h"
 
 namespace {
 
@@ -600,6 +601,48 @@ bool ThreadAIPrepare::stepModels(const QString &sOllama, QString *psError)
     return true;
 }
 
+bool ThreadAIPrepare::stepWarmup(const QString &sPython, QString *psError)
+{
+    QStringList qLModels;
+    if (m_bNeedTextModel && !m_sTextModel.isEmpty() && !qLModels.contains(m_sTextModel))
+        qLModels << m_sTextModel;
+    if (m_bNeedImageModel && !m_sImageModel.isEmpty() && !qLModels.contains(m_sImageModel))
+        qLModels << m_sImageModel;
+    if (qLModels.isEmpty())
+        return true;
+
+    const QString sScript = Utility::aiScriptPath();
+    if (sScript.isEmpty()) {
+        log(tr("找不到 AI 脚本，跳过模型预热；首次打标可能较慢"));
+        return true;
+    }
+
+    for (const QString &sModel : qLModels) {
+        if (m_bStop) {
+            if (psError != nullptr)
+                *psError = tr("已取消");
+            return false;
+        }
+        emit sendStage(tr("预热模型 %1…").arg(sModel));
+        log(tr("正在预热模型 %1（首次加载大模型可能需要几分钟，可点【停止预热】取消）")
+                .arg(sModel));
+        QString sWarmError;
+        if (runTool(sPython, QStringList() << sScript << QStringLiteral("--warmup") << sModel,
+                    7 * 60 * 1000, &sWarmError, tr("预热模型 %1…").arg(sModel))) {
+            log(tr("模型 %1 已就绪，后续推理会快很多").arg(sModel));
+        } else {
+            if (m_bStop) {
+                if (psError != nullptr)
+                    *psError = tr("已取消");
+                return false;
+            }
+            // 预热失败不阻断打标：模型仍会在首次请求时由 Ollama 自行加载
+            log(tr("模型 %1 预热失败（%2）；首次打标可能较慢").arg(sModel, sWarmError));
+        }
+    }
+    return true;
+}
+
 void ThreadAIPrepare::run()
 {
     QString sError;
@@ -648,6 +691,10 @@ void ThreadAIPrepare::run()
         return;
     }
     if (!stepModels(sOllama, &sError)) {
+        emit sendFinished(false, sError);
+        return;
+    }
+    if (!stepWarmup(sPython, &sError)) {
         emit sendFinished(false, sError);
         return;
     }

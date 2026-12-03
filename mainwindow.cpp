@@ -10,6 +10,9 @@
 #include <QAction>
 #include <QApplication>
 #include <QDebug>
+#include <QDialog>
+#include <QPlainTextEdit>
+#include <QVBoxLayout>
 #include <QScreen>
 #include <QSettings>
 #include <QStatusBar>
@@ -263,17 +266,35 @@ MainWindow::MainWindow(QWidget *parent) :
     // 切换目录时先清空【当前目录标签】，再显示新目录的标签
     connect(ui->wFileBrowser, &FormFileBrowser::sendClearDirLabels, ui->dwcCurDirLabels, &FormCurDirLabels::clearLabels);
 
-    // 搜索/遍历等耗时操作的文字反馈（状态栏）
-    connect(ui->wFileBrowser, &FormFileBrowser::sendStatusMessage, this, [this](const QString &sMsg) {
-        statusBar()->showMessage(sMsg, 5000);
-    });
-    // AI 打标进度常驻状态栏（不切页面），空串表示清除；不会被 5 秒超时抹掉。
+    // 搜索/遍历等耗时操作的文字反馈（状态栏）：临时提示，超时后恢复 AI 常驻进度
+    connect(ui->wFileBrowser, &FormFileBrowser::sendStatusMessage, this,
+            [this](const QString &sMsg) { showTempStatus(sMsg); });
+
+    // AI 打标/准备进度常驻状态栏（不切页面），空串表示清除。
+    // 关键：记住常驻文字，任何 5 秒临时提示（如"设置已保存"）超时后都要恢复它，
+    // 否则用户打开设置再返回时会看到进度条文字莫名消失。
     connect(ui->wFileBrowser, &FormFileBrowser::sendAiStatusMessage, this, [this](const QString &sMsg) {
+        m_sAiPersistentStatus = sMsg;
+        if (m_restoreAiStatusTimer != nullptr)
+            m_restoreAiStatusTimer->stop();
         if (sMsg.isEmpty())
             statusBar()->clearMessage();
         else
             statusBar()->showMessage(sMsg);
     });
+
+    // 打标结束后状态栏常驻一个入口：用户可以继续做别的事，随时回看刚才处理了哪些文件
+    m_aiResultButton = new QPushButton(tr("查看本次打标结果"), this);
+    m_aiResultButton->setVisible(false);
+    m_aiResultButton->setToolTip(tr("最近一次 AI 打标的文件清单：成功 / 失败 / 跳过 / 未处理"));
+    connect(m_aiResultButton, &QPushButton::clicked, this, &MainWindow::onShowAiResultDetail);
+    statusBar()->addPermanentWidget(m_aiResultButton);
+    connect(ui->wFileBrowser, &FormFileBrowser::sendAiResultDetail, this,
+            [this](const QString &sDetail) {
+                m_sAiResultDetail = sDetail;
+                if (m_aiResultButton != nullptr)
+                    m_aiResultButton->setVisible(!sDetail.isEmpty());
+            });
 
     // 文件的标签被编辑后（对话框/内联编辑），把结果回传给【标签库】，触发"是否加入标签库"的询问
     // 标签串由英文逗号分隔，形如 照片,故宫,2025
@@ -345,7 +366,45 @@ void MainWindow::initLogMessageHanlder()
 // 参考了 Qt Creator 的 UI Tour 功能，原始代码为 https://github.com/qt-creator/qt-creator/blob/qds/4.5/src/plugins/welcome/introductionwidget.cpp
 void MainWindow::showHintMessage(const QString &sMessage)
 {
+    showTempStatus(sMessage);
+}
+
+/** 临时提示显示 5 秒；若 AI 进度正在常驻显示，超时后自动把它恢复回来。 */
+void MainWindow::showTempStatus(const QString &sMessage)
+{
     statusBar()->showMessage(sMessage, 5000);
+
+    if (m_sAiPersistentStatus.isEmpty())
+        return;
+    if (m_restoreAiStatusTimer == nullptr) {
+        m_restoreAiStatusTimer = new QTimer(this);
+        m_restoreAiStatusTimer->setSingleShot(true);
+        connect(m_restoreAiStatusTimer, &QTimer::timeout, this, [this]() {
+            if (!m_sAiPersistentStatus.isEmpty())
+                statusBar()->showMessage(m_sAiPersistentStatus);
+        });
+    }
+    // 比临时提示的 5 秒略晚，确保覆盖它的那条消息先消失
+    m_restoreAiStatusTimer->start(5100);
+}
+
+void MainWindow::onShowAiResultDetail()
+{
+    if (m_sAiResultDetail.isEmpty())
+        return;
+
+    QDialog dlg(this);
+    dlg.setWindowTitle(tr("本次 AI 打标结果"));
+    dlg.resize(820, 520);
+    auto *layout = new QVBoxLayout(&dlg);
+    auto *edit = new QPlainTextEdit(&dlg);
+    edit->setReadOnly(true);
+    edit->setPlainText(m_sAiResultDetail);   // 清单可选中复制
+    layout->addWidget(edit, 1);
+    auto *btnClose = new QPushButton(tr("关闭"), &dlg);
+    connect(btnClose, &QPushButton::clicked, &dlg, &QDialog::accept);
+    layout->addWidget(btnClose, 0, Qt::AlignRight);
+    dlg.exec();
 }
 
 void MainWindow::onActionAiSettingsTriggered()
@@ -354,7 +413,7 @@ void MainWindow::onActionAiSettingsTriggered()
     if (dlg.exec() == QDialog::Accepted) {
         // 配置变了：下次点【AI自动生成标签】时重新准备环境（云端模式不再检查 Ollama）
         ui->wFileBrowser->invalidateAiEnvironment();
-        statusBar()->showMessage(tr("AI 打标设置已保存"), 5000);
+        showTempStatus(tr("AI 打标设置已保存"));
     }
 }
 

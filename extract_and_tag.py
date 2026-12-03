@@ -139,9 +139,19 @@ def is_model_available(model, url=OLLAMA_URL):
         return False
 
 
-def _ollama_generate(payload):
+def _ollama_generate(payload, timeout=None):
     """调用 Ollama /api/generate（流式多行 JSON），把 response 拼起来。"""
-    r = requests.post(f"{OLLAMA_URL}/api/generate", json=payload, stream=True, timeout=TIMEOUT)
+    nTimeout = TIMEOUT if timeout is None else timeout
+    try:
+        # 用 (连接, 读取) 双超时：首次加载 6GB 视觉模型时读取会等几分钟，
+        # 分开设才能给出"模型加载慢"而不是笼统的超时。
+        r = requests.post(f"{OLLAMA_URL}/api/generate", json=payload,
+                          stream=True, timeout=(10, nTimeout))
+    except Timeout:
+        raise RuntimeError(
+            "Ollama 响应超时（%d 秒）：首次加载大模型可能较慢，"
+            "建议先在 AI 打标设置里预热模型，或改用更小的视觉模型（如 qwen2.5vl:3b）"
+            % nTimeout)
     full_resp = ""
     for line in r.iter_lines():
         if not line:
@@ -165,6 +175,32 @@ def build_text_prompt(text):
 
 
 IMAGE_PROMPT = "请为下面的图片生成3个中文标签，标签要简短、概括核心内容，并用,分隔："
+
+
+def warmup_model(model):
+    """把模型预先加载进 Ollama 内存：冷加载 6GB 视觉模型实测约 260 秒，
+    远超过单文件超时；预热后每张图推理只要 2~3 秒。
+    """
+    t0 = time.time()
+    payload = {
+        "model": model,
+        "prompt": "hi",
+        "stream": False,
+        "options": {"temperature": 0.3, "num_predict": 1},
+    }
+    try:
+        r = requests.post(f"{OLLAMA_URL}/api/generate", json=payload,
+                          timeout=(10, 600))
+        if r.status_code != 200:
+            return {"ok": False, "model": model,
+                    "error": "Ollama 返回 HTTP %d" % r.status_code}
+        return {"ok": True, "model": model,
+                "seconds": round(time.time() - t0, 1)}
+    except Timeout:
+        return {"ok": False, "model": model,
+                "error": "预热超时（600 秒），请检查 Ollama 服务与模型文件"}
+    except Exception as e:
+        return {"ok": False, "model": model, "error": "%s: %s" % (type(e).__name__, e)}
 
 
 def tag_text_ollama(text):
@@ -445,6 +481,15 @@ def main():
     try:
         if len(sys.argv) >= 2 and sys.argv[1] == "--probe":
             print(json.dumps(probe_cloud(), ensure_ascii=False))
+            return
+
+        if len(sys.argv) >= 2 and sys.argv[1] == "--warmup":
+            model = sys.argv[2] if len(sys.argv) >= 3 else ""
+            if not model:
+                print(json.dumps({"ok": False, "error": "缺少要预热 Ollama 的模型名"},
+                                 ensure_ascii=False))
+                return
+            print(json.dumps(warmup_model(model), ensure_ascii=False))
             return
 
         if len(sys.argv) < 2:

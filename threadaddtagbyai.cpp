@@ -8,6 +8,7 @@
 #include <QJsonObject>
 #include <QJsonArray>
 #include <QDebug>
+#include <QDateTime>
 #include <QUuid>
 
 #include "common.h"
@@ -77,6 +78,7 @@ bool ThreadAddTagByAI::recordFailure(const QString &sFilePath, const QString &sR
         m_firstError = sReason + (sDetail.isEmpty() ? QString() : QStringLiteral("：") + sDetail);
     emit sendProcessInfo(sLine);
     qWarning().noquote() << "AI 打标失败:" << sLine;
+    m_qLFailed << sLine;
     // 还没成功过就已连续失败 3 个（典型：Python 依赖缺失/解释器不可用），
     // 再挨个试剩下的文件没有意义 —— 让 traverseDirectory 停下来。
     return !(m_succeeded == 0 && m_failed >= 3);
@@ -93,7 +95,12 @@ void ThreadAddTagByAI::run()
     m_failed = 0;
     m_skipped = 0;
     m_done = 0;
+    m_unprocessed = 0;
     m_firstError.clear();
+    m_qLSucceeded.clear();
+    m_qLFailed.clear();
+    m_qLSkipped.clear();
+    m_qLUnprocessed.clear();
 
     // 每次任务开始读一次服务端配置（用户在设置里改了也能立刻生效）
     m_ai = AiSettings::load();
@@ -131,16 +138,32 @@ void ThreadAddTagByAI::run()
 
     // 用户明确选中了文件：只处理这些文件，不再顺手把整个文件夹扫一遍
     if (!m_files.isEmpty()) {
-        for (const QString &sFile : m_files) {
-            if (TraverseDirectory::isStopped())
+        auto markUnprocessed = [this](int nFrom) {
+            m_unprocessed = m_files.size() - nFrom;
+            for (int j = nFrom; j < m_files.size(); ++j)
+                m_qLUnprocessed << QStringLiteral("[未处理] ") + m_files.at(j);
+        };
+        for (int i = 0; i < m_files.size(); ++i) {
+            const QString &sFile = m_files.at(i);
+            if (TraverseDirectory::isStopped()) {
+                markUnprocessed(i);
                 break;
+            }
             emit sendProcessInfo(sFile);
-            if (!addTag(QFileInfo(sFile)))
+            if (!addTag(QFileInfo(sFile))) {
+                markUnprocessed(i + 1);
                 break;
-            if (m_succeeded == 0 && m_failed >= 3)
+            }
+            if (m_succeeded == 0 && m_failed >= 3) {
+                markUnprocessed(i + 1);
                 break;
+            }
         }
-        emit sendFinish(m_succeeded, m_failed, m_skipped, m_firstError);
+        if (m_unprocessed > 0) {
+            emit sendProcessInfo(tr("已提前停止，剩余 %1 个文件未处理").arg(m_unprocessed));
+        }
+        reportFileResults();
+        emit sendFinish(m_succeeded, m_failed, m_skipped, m_firstError, m_unprocessed);
         return;
     }
 
@@ -155,10 +178,32 @@ void ThreadAddTagByAI::run()
             break;
     }
 
+    reportFileResults();
     emit sendFinish(m_succeeded, m_failed, m_skipped, m_firstError);
 }
 
-QString ThreadAddTagByAI::makeApiImageCopy(const QString &sFilePath, QString *psError)
+void ThreadAddTagByAI::reportFileResults()
+{
+    QStringList lines;
+    lines << tr("本次 AI 打标文件清单（%1，%2）")
+                 .arg(QDateTime::currentDateTime().toString(QStringLiteral("yyyy-MM-dd hh:mm:ss")),
+                      m_ai.isApi() ? tr("云端 API") : tr("本地 Ollama"));
+    lines << tr("成功 %1 个：").arg(m_succeeded);
+    lines << m_qLSucceeded;
+    lines << tr("失败 %1 个：").arg(m_failed);
+    lines << m_qLFailed;
+    lines << tr("跳过 %1 个：").arg(m_skipped);
+    lines << m_qLSkipped;
+    if (m_unprocessed > 0) {
+        lines << tr("未处理 %1 个：").arg(m_unprocessed);
+        lines << m_qLUnprocessed;
+    }
+    const QString sDetail = lines.join(QLatin1Char('\n'));
+    emit sendFileResults(sDetail);
+    qInfo().noquote() << sDetail;
+}
+
+QString ThreadAddTagByAI::makeModelImageCopy(const QString &sFilePath, QString *psError)
 {
     QImage image(sFilePath);
     if (image.isNull()) {
@@ -167,7 +212,8 @@ QString ThreadAddTagByAI::makeApiImageCopy(const QString &sFilePath, QString *ps
         return QString();
     }
 
-    // 云端视觉模型不需要原分辨率：最长边 1024 足够识别内容，体积能降一两个数量级
+    // 视觉模型不需要原分辨率：最长边 1024 足够识别内容，体积能降一两个数量级。
+    // 本地 Ollama 同样受益：4032×3024 的 5MB 原图 base64 后推理极慢。
     const int nMaxSide = 1024;
     if (image.width() > nMaxSide || image.height() > nMaxSide) {
         image = image.scaled(nMaxSide, nMaxSide, Qt::KeepAspectRatio, Qt::SmoothTransformation);
@@ -203,8 +249,9 @@ bool ThreadAddTagByAI::addTag(const QFileInfo& info)
         // 脚本对非图片返回空标签还被算成"成功"，成功率虚高。
         ++m_skipped;
         ++m_done;
-        emit sendProcessInfo(QString("%1      跳过：不支持 AI 打标的文件类型").arg(filePath));
-        emit sendAIProgress(m_done);
+            emit sendProcessInfo(QString("%1      跳过：不支持 AI 打标的文件类型").arg(filePath));
+            m_qLSkipped << filePath;
+            emit sendAIProgress(m_done);
         return true;
     }
 
@@ -214,8 +261,8 @@ bool ThreadAddTagByAI::addTag(const QFileInfo& info)
                              tr("文件是只读的（请先取消「只读」属性）"));
     }
 
-    // 云端 API 模式：图片先在本机缩放到 1024 像素内、压成 jpg 再上传，
-    // 避免几十 MB 的原图撑爆请求体、也省 token。
+    // 图片先在本机缩放到 1024 像素内、压成 jpg：云端可省 token 和上传流量；
+    // 本地 Ollama 则可大幅减少视觉 token，避免大图推理超过单文件超时。
     QString sUploadPath = filePath;
     QString sTempImage;
     struct TempImageGuard {
@@ -228,9 +275,9 @@ bool ThreadAddTagByAI::addTag(const QFileInfo& info)
     const QString sSuffix = info.suffix().toLower();
     const bool bImage = (sSuffix == QLatin1String("png") || sSuffix == QLatin1String("jpg")
                          || sSuffix == QLatin1String("jpeg"));
-    if (m_ai.isApi() && bImage) {
+    if (bImage) {
         QString sImgErr;
-        sTempImage = makeApiImageCopy(filePath, &sImgErr);
+        sTempImage = makeModelImageCopy(filePath, &sImgErr);
         if (sTempImage.isEmpty())
             return recordFailure(filePath, sImgErr);
         sUploadPath = sTempImage;
@@ -276,11 +323,12 @@ bool ThreadAddTagByAI::addTag(const QFileInfo& info)
         return false;   // 解释器都没有，继续试其它文件没有意义
     }
 
-    // 轮询等待，使“停止”按钮能及时生效；单文件最长 2 分钟，超时则终止并明确报告。
+    // 轮询等待，使“停止”按钮能及时生效。上限跟随设置里的单文件超时（留 30 秒
+    // 给 Python 启动/JSON 解析），不再写死 120 秒——用户调到 300 秒时也生效。
     bool finished = false;
     int waited = 0;
     const int pollMs = 500;
-    const int maxMs = 120000;
+    const int maxMs = qMax(180000, (m_ai.timeoutSec + 30) * 1000);
     while (!finished) {
         if (TraverseDirectory::isStopped()) {
             proc.kill();
@@ -293,7 +341,8 @@ bool ThreadAddTagByAI::addTag(const QFileInfo& info)
         } else if ((waited += pollMs) >= maxMs) {
             proc.kill();
             proc.waitForFinished(3000);
-            return recordFailure(filePath, tr("处理超时（>120 秒），已跳过"));
+            return recordFailure(filePath, tr("处理超时（>%1 秒），已跳过；可在 AI 打标设置里增大单文件超时")
+                                              .arg(maxMs / 1000));
         }
     }
 
@@ -375,6 +424,8 @@ bool ThreadAddTagByAI::addTag(const QFileInfo& info)
 
     QString sProcessInfo = QString("%1      %2")
                                .arg(filePath, tags.isEmpty() ? tr("（模型未给出标签）") : tags);
+    m_qLSucceeded << QStringLiteral("[成功] %1  %2")
+                         .arg(filePath, tags.isEmpty() ? tr("（模型未给出标签）") : tags);
     emit sendProcessInfo(sProcessInfo);
 
     return true;

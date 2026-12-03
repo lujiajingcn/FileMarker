@@ -27,7 +27,8 @@ public:
 signals:
     // 结束信号带上统计与首个错误，UI 才能提示"AI 根本没跑起来"，
     // 而不是像以前那样静默回到文件列表。
-    void sendFinish(int nSucceeded, int nFailed, int nSkipped, const QString &sFirstError);
+    void sendFinish(int nSucceeded, int nFailed, int nSkipped, const QString &sFirstError,
+                    int nUnprocessed = 0);
     /** 每处理完一个文件发一次，进度页据此显示"已处理 N 个文件" */
     void sendAIProgress(int nDone);
     void sendProcessInfo(const QString &sProcessedFilePath);
@@ -35,14 +36,19 @@ signals:
     void sendSummary(const QString &summary);
     /** 某个文件的标签已写入磁盘，主线程据此让搜索缓存失效 */
     void sendTagChanged(const QString &sFilePath);
+    /** 本次打标的完整文件清单（成功/失败/跳过/未处理），结束后供用户回看 */
+    void sendFileResults(const QString &sDetail);
 
 protected:
     void run();
 
     bool addTag(const QFileInfo& info);
 
-    /** 云端 API 模式：把图片缩放/压缩成临时 jpg，返回临时文件路径（失败返回空）。 */
-    QString makeApiImageCopy(const QString &sFilePath, QString *psError);
+    /** 把图片缩放/压缩成临时 jpg（云端 API 与本地 Ollama 共用），失败返回空。 */
+    QString makeModelImageCopy(const QString &sFilePath, QString *psError);
+
+    /** 汇总本次处理清单：发信号 + 写入 FileMarker.log，便于事后核对。 */
+    void reportFileResults();
 
 private:
     // 记录一次失败：计数 + 只保留第一条错误 + 输出到进度页
@@ -55,7 +61,12 @@ private:
     int             m_failed = 0;
     int             m_skipped = 0;
     int             m_done = 0;
+    int             m_unprocessed = 0;   // 提前停止时尚未处理的文件数
     QString         m_firstError;
+    QStringList     m_qLSucceeded;       // "路径  标签：xx,yy"
+    QStringList     m_qLFailed;          // "路径  失败：原因"
+    QStringList     m_qLSkipped;         // 不支持的文件类型
+    QStringList     m_qLUnprocessed;     // 提前停止时没来得及处理的文件
 };
 
 #endif // THREADADDLABELBYAI_H

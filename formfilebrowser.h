@@ -11,6 +11,7 @@
 
 class QToolButton;
 class QMenu;
+class AiPrepareProgressDialog;
 
 #include "sqliteoperation.h"
 #include "threadsearch.h"
@@ -85,6 +86,8 @@ signals:
     void sendStatusMessage(const QString &sMsg);
     /** AI 打标进度：主窗口状态栏常驻显示，空串表示清除。 */
     void sendAiStatusMessage(const QString &sMsg);
+    /** AI 打标结束后的文件清单（空串表示新一轮开始，清掉上次的结果入口） */
+    void sendAiResultDetail(const QString &sDetail);
     void sendLabels(const QString &sLabels);
     void sendLabelsGeneratedByAI(const QString &sLabels);
 
@@ -116,7 +119,7 @@ public slots:
 
     // 结束信号带上统计与首个错误，便于界面提示失败原因
     void onRecvAddLabelByAIFinish(int nSucceeded, int nFailed, int nSkipped,
-                                  const QString &sFirstError);
+                                  const QString &sFirstError, int nUnprocessed);
     // AI 打标分两步：先自动准备环境（缺什么装什么），成功后自动开始打标
     void startAiPrepare(const QStringList &qLFiles, const QStringList &qLDirs);
 
@@ -226,6 +229,7 @@ private:
     ThreadTraverseDirs  *m_threadTraverseDirs;  // 遍历选中文件夹中全部文件的线程
     ThreadAddTagByAI    *m_threadAddLabelByAI;  // AI 自动生成标签的线程
     ThreadAIPrepare      *m_threadAiPrepare = nullptr;  // AI 依赖自动安装线程
+    AiPrepareProgressDialog *m_aiPrepareDlg = nullptr;   // 下载模型的浮动进度窗口（非模态，不切页面）
     bool                  m_aiEnvReady = false;         // 本次运行是否已确认 AI 环境就绪
     AiSettings            m_aiSettingsSnapshot;         // 上次准备环境时的配置（变了要重检）
     QStringList           m_pendingAiFiles;             // 环境准备好后要处理的文件

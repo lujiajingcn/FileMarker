@@ -1,6 +1,7 @@
 // FormFileBrowser 的标签操作实现：AI 打标、添加标签、撤销、标签回传。
 
 #include "formfilebrowser.h"
+#include "aiprepareprogressdialog.h"
 #include "threadaiprepare.h"
 #include <QMenu>
 #include <QToolButton>
@@ -108,12 +109,28 @@ void FormFileBrowser::startAiPrepare(const QStringList &qLFiles, const QStringLi
     m_pendingAiDirs = qLDirs;
 
     ui->pageProgressInfo->beginAIPrepare();
+
+    // 显眼的浮动进度窗口：下载模型时弹出，详细日志/百分比/停止按钮都在里面。
+    // 非模态、不切页面，用户仍能打开文件列表和设置界面。
+    if (m_aiPrepareDlg == nullptr) {
+        m_aiPrepareDlg = new AiPrepareProgressDialog(this);
+        connect(m_aiPrepareDlg, &AiPrepareProgressDialog::sendStop, this, [this]() {
+            if (m_threadAiPrepare != nullptr)
+                m_threadAiPrepare->requestStop();
+            emit sendStatusMessage(tr("正在停止 AI 环境准备…"));
+        });
+    }
+    m_aiPrepareDlg->setStage(tr("检查环境…"));
+    m_aiPrepareDlg->show();
+    m_aiPrepareDlg->raise();
+    m_aiPrepareDlg->activateWindow();
+
     emit sendStatusMessage(tr("正在检查 AI 运行环境（缺少的依赖会自动下载安装，可停止）…"));
 
     m_threadAiPrepare = new ThreadAIPrepare(this);
 
-    // 只准备用得到的模型：只选纯文本文件时不必下载 6GB 的视觉模型
-    bool bNeedText = !qLFiles.isEmpty() || !qLDirs.isEmpty();
+    // 只准备用得到的模型：选中的全是图片时不必加载/预热文本模型（反之亦然）
+    bool bNeedText = !qLDirs.isEmpty();
     bool bNeedImage = !qLDirs.isEmpty();
     for (const QString &sFile : qLFiles) {
         const QString sSuffix = QFileInfo(sFile).suffix().toLower();
@@ -132,6 +149,11 @@ void FormFileBrowser::startAiPrepare(const QStringList &qLFiles, const QStringLi
             &FormPageProgressInfo::setAIPrepareStage);
     connect(m_threadAiPrepare, &ThreadAIPrepare::sendLog, ui->pageProgressInfo,
             &FormPageProgressInfo::appendAILog);
+    // 同一份阶段/日志也送给浮动窗口：主界面不切页也能看到详细下载进度
+    connect(m_threadAiPrepare, &ThreadAIPrepare::sendStage, m_aiPrepareDlg,
+            &AiPrepareProgressDialog::setStage);
+    connect(m_threadAiPrepare, &ThreadAIPrepare::sendLog, m_aiPrepareDlg,
+            &AiPrepareProgressDialog::appendLog);
     connect(m_threadAiPrepare, &ThreadAIPrepare::sendFinished, this,
             &FormFileBrowser::onAiPrepareFinished);
     connect(m_threadAiPrepare, &QThread::finished, this, [this]() { m_threadAiPrepare = nullptr; });
@@ -141,6 +163,15 @@ void FormFileBrowser::startAiPrepare(const QStringList &qLFiles, const QStringLi
 
 void FormFileBrowser::onAiPrepareFinished(bool bOk, const QString &sError)
 {
+    if (m_aiPrepareDlg != nullptr) {
+        m_aiPrepareDlg->setFinished(bOk, bOk ? tr("环境就绪，开始打标…") : tr("准备失败"));
+        // 留 1.2 秒让用户看清结果，再自动隐藏（下次准备会复用同一窗口）
+        QTimer::singleShot(1200, m_aiPrepareDlg, [this]() {
+            if (m_aiPrepareDlg != nullptr)
+                m_aiPrepareDlg->hide();
+        });
+    }
+
     if (bOk) {
         m_aiEnvReady = true;
         emit sendStatusMessage(tr("AI 运行环境已就绪，开始打标…"));
@@ -171,8 +202,13 @@ void FormFileBrowser::startAiTagging(const QStringList &qLFiles, const QStringLi
                                ? tr("AI 正在分析 %1 个目录…").arg(nTargets)
                                : tr("AI 正在分析 %1 个文件…").arg(nTargets));
 
+    emit sendAiResultDetail(QString());   // 新一轮开始：清掉上一次的结果入口
+
     m_threadAddLabelByAI = new ThreadAddTagByAI(this);
 
+    // 结束后把完整文件清单交给主窗口（状态栏提供"查看本次打标结果"入口）
+    connect(m_threadAddLabelByAI, &ThreadAddTagByAI::sendFileResults,
+            this, &FormFileBrowser::sendAiResultDetail);
     connect(m_threadAddLabelByAI, &ThreadAddTagByAI::sendProcessInfo, ui->pageProgressInfo, &FormPageProgressInfo::onRecvProgress);
     connect(m_threadAddLabelByAI, &ThreadAddTagByAI::sendAIProgress, ui->pageProgressInfo, &FormPageProgressInfo::setAIProgress);
     connect(m_threadAddLabelByAI, &ThreadAddTagByAI::sendFinish, this, &FormFileBrowser::onRecvAddLabelByAIFinish);
@@ -199,7 +235,7 @@ void FormFileBrowser::startAiTagging(const QStringList &qLFiles, const QStringLi
 }
 
 void FormFileBrowser::onRecvAddLabelByAIFinish(int nSucceeded, int nFailed, int nSkipped,
-                                               const QString &sFirstError)
+                                               const QString &sFirstError, int nUnprocessed)
 {
     showFilesWidget();
     setActionState(ADDTAGBYAI_FINISH);
@@ -210,8 +246,11 @@ void FormFileBrowser::onRecvAddLabelByAIFinish(int nSucceeded, int nFailed, int 
         m_aiEnvReady = false;
     // 状态栏给一句结果摘要（失败时的详细原因仍用对话框说明）
     if (nFailed > 0) {
-        emit sendStatusMessage(tr("AI 打标结束：成功 %1 个，失败 %2 个，跳过 %3 个")
-                                   .arg(nSucceeded).arg(nFailed).arg(nSkipped));
+        QString sSummary = tr("AI 打标结束：成功 %1 个，失败 %2 个，跳过 %3 个")
+                               .arg(nSucceeded).arg(nFailed).arg(nSkipped);
+        if (nUnprocessed > 0)
+            sSummary += tr("，未处理 %1 个").arg(nUnprocessed);
+        emit sendStatusMessage(sSummary);
     } else if (!sFirstError.isEmpty()) {
         // 例如脚本缺失/依赖缺失：nFailed 还是 0，不能说"完成：成功 0 个"
         emit sendStatusMessage(tr("AI 打标未能运行：%1").arg(sFirstError.left(120)));
@@ -233,6 +272,9 @@ void FormFileBrowser::onRecvAddLabelByAIFinish(int nSucceeded, int nFailed, int 
                        .arg(nSucceeded).arg(nFailed);
             if (nSkipped > 0)
                 sMsg += tr("\n跳过 %1 个不支持的文件类型。").arg(nSkipped);
+            if (nUnprocessed > 0)
+                sMsg += tr("\n剩余 %1 个文件未处理（前 %2 个连续失败后已提前停止）。")
+                            .arg(nUnprocessed).arg(nFailed);
         } else {
             sMsg = tr("AI 自动生成标签未能运行。");
         }

@@ -12,6 +12,8 @@ namespace Ui {
 class MainWindow;
 }
 
+class QPushButton;
+
 class MainWindow : public QMainWindow
 {
     Q_OBJECT
@@ -39,11 +41,22 @@ private:
     /** 打开【AI 打标设置】：本地 Ollama / 云端 API */
     void onActionAiSettingsTriggered();
 
+    /** 显示 5 秒的临时提示；若当前有 AI 常驻进度，超时后自动恢复它 */
+    void showTempStatus(const QString &sMessage);
+
+    /** 状态栏【查看本次打标结果】按钮：弹出可复制的文件清单 */
+    void onShowAiResultDetail();
+
     /** 检查 AI 打标依赖：脚本是否存在、Python 是否可用、依赖库是否齐全 */
     void checkAIEnvironment();
 
     QFile                   m_logFile;
     QTimer                 *m_geometryTimer;
+
+    QString                 m_sAiPersistentStatus;   // AI 打标/准备的常驻状态文字（空=无）
+    QTimer                 *m_restoreAiStatusTimer = nullptr;  // 临时提示超时后恢复常驻文字
+    QPushButton             *m_aiResultButton = nullptr;       // 状态栏"查看本次打标结果"
+    QString                 m_sAiResultDetail;                  // 最近一次打标的文件清单
 
     Ui::MainWindow *ui;
 };
