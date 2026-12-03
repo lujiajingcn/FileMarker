@@ -283,6 +283,14 @@ MainWindow::MainWindow(QWidget *parent) :
             statusBar()->showMessage(sMsg);
     });
 
+    // AI 进度窗口入口：常驻状态栏右侧。之前只在环境准备阶段短暂出现，
+    // 准备一结束（或环境本来就就绪直接打标）就隐藏，用户根本找不到；
+    // 现在常驻显示，随时可点击重新弹出准备/预热的浮动窗口。
+    m_aiProgressButton = new QPushButton(tr("查看 AI 进度"), this);
+    m_aiProgressButton->setToolTip(tr("重新打开 AI 环境准备（下载模型/预热）的浮动进度窗口"));
+    connect(m_aiProgressButton, &QPushButton::clicked, this, &MainWindow::onShowAiProgress);
+    statusBar()->addPermanentWidget(m_aiProgressButton);
+
     // 打标结束后状态栏常驻一个入口：用户可以继续做别的事，随时回看刚才处理了哪些文件
     m_aiResultButton = new QPushButton(tr("查看本次打标结果"), this);
     m_aiResultButton->setVisible(false);
@@ -386,6 +394,18 @@ void MainWindow::showTempStatus(const QString &sMessage)
     }
     // 比临时提示的 5 秒略晚，确保覆盖它的那条消息先消失
     m_restoreAiStatusTimer->start(5100);
+}
+
+void MainWindow::onShowAiProgress()
+{
+    // 若当前没有进行中的准备任务（环境已就绪直接打标、或任务已结束），给出明确反馈，
+    // 避免点了按钮却毫无反应、让用户以为按钮失效。
+    if (!ui->wFileBrowser->showAiPrepareDialog()) {
+        QMessageBox::information(this, tr("AI 进度"),
+                                 tr("当前没有进行中的 AI 环境准备任务。\n\n"
+                                    "只有在自动下载/预热模型阶段才会弹出浮动进度窗口；"
+                                    "若环境已就绪会直接进入打标，不再显示准备窗口。"));
+    }
 }
 
 void MainWindow::onShowAiResultDetail()

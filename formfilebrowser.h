@@ -120,6 +120,8 @@ public slots:
     // 结束信号带上统计与首个错误，便于界面提示失败原因
     void onRecvAddLabelByAIFinish(int nSucceeded, int nFailed, int nSkipped,
                                   const QString &sFirstError, int nUnprocessed);
+    /** 重新弹出准备阶段的浮动进度窗口；返回 true 表示成功弹出，false 表示当前没有进行中的准备任务 */
+    bool showAiPrepareDialog();
     // AI 打标分两步：先自动准备环境（缺什么装什么），成功后自动开始打标
     void startAiPrepare(const QStringList &qLFiles, const QStringList &qLDirs);
 

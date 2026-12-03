@@ -234,6 +234,16 @@ void FormFileBrowser::startAiTagging(const QStringList &qLFiles, const QStringLi
     m_threadAddLabelByAI->start();
 }
 
+bool FormFileBrowser::showAiPrepareDialog()
+{
+    if (m_aiPrepareDlg == nullptr || m_threadAiPrepare == nullptr)
+        return false;   // 当前没有进行中的 AI 准备任务
+    m_aiPrepareDlg->show();
+    m_aiPrepareDlg->raise();
+    m_aiPrepareDlg->activateWindow();
+    return true;
+}
+
 void FormFileBrowser::onRecvAddLabelByAIFinish(int nSucceeded, int nFailed, int nSkipped,
                                                const QString &sFirstError, int nUnprocessed)
 {
