@@ -38,7 +38,8 @@ static void ensureComInitialized()
     }
 }
 
-// 把 Shell 返回的 HBITMAP 转成 QImage（Qt5 没有 QImage::fromHBITMAP）。
+// 把 Shell 返回的 HBITMAP 转成 QImage（Qt 6.9.3 虽有 QImage::fromHBITMAP，
+// 但它不处理 Shell 常见的「32bpp 且 alpha 全 0」情况，这里自己转以便兜底）。
 // 注意：部分 Shell 缩略图返回 32bpp 但 alpha 全为 0，此时退回不透明格式，否则会全透明。
 static QImage imageFromHBITMAP(HBITMAP hBitmap)
 {

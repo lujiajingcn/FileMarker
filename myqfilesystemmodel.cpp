@@ -11,25 +11,6 @@
 #include <QThreadPool>
 
 
-namespace {
-
-/** 把一段后台任务包成 QRunnable（Qt5.13 还没有 QRunnable::create）。 */
-class LambdaRunnable : public QRunnable
-{
-public:
-    explicit LambdaRunnable(std::function<void()> fn) : m_fn(std::move(fn)) {}
-    void run() override
-    {
-        if (m_fn)
-            m_fn();
-    }
-
-private:
-    std::function<void()> m_fn;
-};
-
-}   // namespace
-
 MyQFileSystemModel::MyQFileSystemModel(QObject *parent) :
     QFileSystemModel(parent)
 {
@@ -178,7 +159,7 @@ void MyQFileSystemModel::scheduleTagLoad(const QString &sFilePath) const
 
     // 用本模型对象做回调上下文：模型销毁后排队中的回调会被丢弃，不会访问野指针
     QObject *context = const_cast<MyQFileSystemModel *>(this);
-    m_tagPool->start(new LambdaRunnable([this, context, sFilePath]() {
+    m_tagPool->start(QRunnable::create([this, context, sFilePath]() {
         // 线程里只做纯 Win32/IO 操作，不碰任何 GUI 对象
         const QStringList tags = ADSOperation::listADSTagsInOrder(sFilePath);
         const qint64 mtime = QFileInfo(sFilePath).lastModified().toMSecsSinceEpoch();

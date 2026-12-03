@@ -3,7 +3,7 @@
 给任意文件打标签，按标签快速找回来。标签直接写在文件的 **NTFS 数据流（ADS）** 里，
 不移动文件、不改文件名、不依赖数据库，拷走文件标签就跟着走（NTFS → NTFS）。
 
-- 语言：C++ / Qt 5.13（MinGW 64-bit）
+- 语言：C++ / Qt 6.9.3（MinGW 64-bit，C++17）
 - 平台：Windows（依赖 NTFS 数据流）
 - 版本：1.0.0
 
@@ -55,35 +55,38 @@
 ## 构建
 
 ```powershell
-# 依赖：Qt 5.13.0 MinGW 64-bit（含 mingw730_64 工具链）
-$env:PATH = "E:\V_C\Qt\Qt5.13.0\5.13.0\mingw73_64\bin;E:\V_C\Qt\Qt5.13.0\Tools\mingw730_64\bin;" + $env:PATH
+# 依赖：Qt 6.9.3 MinGW 64-bit（自带 MinGW 13.1.0 工具链）
+$env:PATH = "E:\V_C\Qt\6.9.3\mingw_64\bin;E:\V_C\Qt\Tools\mingw1310_64\bin;" + $env:PATH
 
-mkdir build-review; cd build-review
-qmake ..\FileMarker.pro -spec win32-g++ CONFIG+=debug
-mingw32-make -f Makefile.Debug -j4
+mkdir ..\build-qt6; cd ..\build-qt6
+qmake ..\FileMarker\FileMarker\FileMarker.pro -spec win32-g++ CONFIG+=debug
+mingw32-make -f Makefile.Debug -j6
 ```
 
-产物：`build-review/debug/FileMarker.exe`（运行需要 PATH 里有 Qt `bin` 与 `FileMarker/lib`）。
+产物：`build-qt6/debug/FileMarker.exe`（运行需要 PATH 里有 Qt `bin` 与 `FileMarker/lib`）。
 
 > 加了/删了源文件之后**必须重新跑 qmake**，否则 Makefile 里没有新文件。
+
+> 用 Qt Creator 的话，直接选套件 `Desktop Qt 6.9.3 MinGW 64-bit` 打开 `FileMarker.pro`；
+> 影子构建目录 `build/Desktop_Qt_6_9_3_MinGW_64_bit_Debug`。
 
 ## 运行
 
 ```powershell
-$env:PATH = "<Qt>\bin;<工程目录>\FileMarker\lib;" + $env:PATH
-.\build-review\debug\FileMarker.exe
+$env:PATH = "<Qt6>\bin;<工程目录>\FileMarker\lib;" + $env:PATH
+.\build-qt6\debug\FileMarker.exe
 ```
 
 ## 单元测试
 
 ```powershell
-mkdir tests\build; cd tests\build
+mkdir tests\build-qt6; cd tests\build-qt6
 qmake ..\tests.pro -spec win32-g++ CONFIG+=debug
-mingw32-make -f Makefile.Debug -j4
+mingw32-make -f Makefile.Debug -j6
 .\debug\tst_filemarker.exe
 ```
 
-覆盖 5 组、43 个用例：
+覆盖 6 个测试类、55 个用例：
 
 | 测试类 | 覆盖内容 |
 |---|---|
@@ -92,6 +95,7 @@ mingw32-make -f Makefile.Debug -j4
 | `tst_searchmatch` | 组内 OR / 组间 AND-OR、父标签含子标签、共享匹配函数 |
 | `tst_utility` | 标签拆分（中英文分隔符、去重）、流名判断 |
 | `tst_tagexport` | JSON 往返、覆盖/追加写回、路径失效后的相对路径找回 |
+| `tst_dirprogress` | 目录遍历进度统计（总数/已完成/异常计数） |
 
 ## 打包绿色版
 
@@ -101,8 +105,8 @@ powershell -ExecutionPolicy Bypass -File package.ps1 -Config Debug
 ```
 
 流程：拷 exe → `windeployqt` 补 Qt 运行库 → 拷 `sqlite3.dll` / `extract_and_tag.py` /
-`translations/qt_zh_CN.qm` → 写使用说明 → 压成 `dist/FileMarker-<时间戳>.zip`。
-默认构建目录是 `..\build-review`（相对 `.pro` 所在目录）。
+`translations/qtbase_zh_CN.qm` → 写使用说明 → 压成 `dist/FileMarker-<时间戳>.zip`。
+默认构建目录是 `..\build-qt6`（相对 `.pro` 所在目录）。
 
 ---
 

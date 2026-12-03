@@ -520,7 +520,7 @@ void SqliteOperation::searchFilesByLabels(const QStringList &qLSelDirs,
         return;
     }
 
-    // 【重要】Qt 5 的 QSet::intersect()/subtract() 只有"就地修改"的版本（返回自身引用），
+    // 【重要】QSet::intersect()/subtract() 只有"就地修改"的版本（返回自身引用），
     // 直接写 stSelDirs.intersect(stSearchedDirs) 会把 stSelDirs 本身改成交集（这里就是空集），
     // 于是后面的 subtract 永远是空 —— "未命中目录"恒为 0，缓存没覆盖的目录根本不会被磁盘查询，
     // 搜索结果直接变空。这里显式拷贝一份再求交/求差。

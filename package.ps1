@@ -11,7 +11,7 @@
       dist\FileMarker-<yyyymmdd-HHmmss>.zip
 
 .PARAMETER BuildDir
-    构建目录（含 debug 或 release 子目录），相对本脚本所在目录，默认 ..\build-review。
+    构建目录（含 debug 或 release 子目录），相对本脚本所在目录，默认 ..\build-qt6。
 
 .PARAMETER Config
     Debug 或 Release，默认 Release（打包一般用 release）。
@@ -20,8 +20,8 @@
     输出目录，默认 dist。
 
 .PARAMETER QtDir
-    Qt 的 mingw 套件目录（形如 ...\5.13.0\mingw73_64）。
-    不传时依次尝试：环境变量 QTDIR → .pro 里 qmake 记录的路径 → 常见安装位置。
+    Qt 的 mingw 套件目录（形如 ...\6.9.3\mingw_64）。
+    不传时依次尝试：环境变量 QTDIR → .pro.user 里 qmake 记录的路径 → PATH 中的 qmake → 常见安装位置。
 
 .PARAMETER WithAI
     额外打一个"离线 AI 包"（FileMarker-AI-portable）。
@@ -46,13 +46,13 @@
 
 .EXAMPLE
     powershell -ExecutionPolicy Bypass -File package.ps1
-    powershell -ExecutionPolicy Bypass -File package.ps1 -Config Debug -BuildDir build-review
-    powershell -ExecutionPolicy Bypass -File package.ps1 -QtDir "D:\Qt\5.13.0\mingw73_64"
+    powershell -ExecutionPolicy Bypass -File package.ps1 -Config Debug -BuildDir ..\build-qt6
+    powershell -ExecutionPolicy Bypass -File package.ps1 -QtDir "D:\Qt\6.9.3\mingw_64"
     powershell -ExecutionPolicy Bypass -File package.ps1 -WithAI
     powershell -ExecutionPolicy Bypass -File package.ps1 -WithAI -WithModels -ModelsDir "E:\models"
 #>
 param(
-    [string] $BuildDir = "..\build-review",
+    [string] $BuildDir = "..\build-qt6",
     [ValidateSet("Debug", "Release")]
     [string] $Config = "Release",
     [string] $OutDir = "dist",
@@ -69,7 +69,7 @@ $ErrorActionPreference = "Stop"
 # ---- 路径 ----
 $ProjectRoot = Split-Path -Parent $MyInvocation.MyCommand.Path
 
-# 找 Qt 套件目录：参数 > QTDIR 环境变量 > qmake 在 PATH 里 > 常见安装位置
+# 找 Qt 套件目录：参数 > QTDIR 环境变量 > .pro.user 里记录的路径 > PATH 中的 qmake > 常见安装位置
 function Resolve-QtDir {
     param([string] $Explicit, [string] $ProjectRoot)
 
@@ -80,9 +80,9 @@ function Resolve-QtDir {
     # Qt Creator 会把套件路径记在 .pro.user 里，有就直接用
     $proUser = Join-Path $ProjectRoot "FileMarker.pro.user"
     if (Test-Path $proUser) {
-        $match = Select-String -Path $proUser -Pattern 'mingw73_64' -List
+        $match = Select-String -Path $proUser -Pattern 'mingw_64' -List
         if ($match) {
-            $found = [regex]::Match($match.Line, '[A-Za-z]:[\\/][^"'';]*mingw73_64')
+            $found = [regex]::Match($match.Line, '[A-Za-z]:[\\/][^"'';]*mingw_64')
             if ($found.Success) { $candidates.Add($found.Value) }
         }
     }
@@ -90,13 +90,14 @@ function Resolve-QtDir {
     $qmake = Get-Command qmake.exe -ErrorAction SilentlyContinue
     if ($qmake) { $candidates.Add((Split-Path -Parent $qmake.Source | Split-Path -Parent) + "\bin") }
 
+    # 常见安装位置：<root>\<版本>\mingw_64（如 E:\V_C\Qt\6.9.3\mingw_64）
     foreach ($root in @("E:\V_C\Qt", "C:\Qt", "D:\Qt")) {
         if (-not (Test-Path $root)) { continue }
         Get-ChildItem $root -Directory -ErrorAction SilentlyContinue | ForEach-Object {
-            $kit = Join-Path $_.FullName "mingw73_64"
+            $kit = Join-Path $_.FullName "mingw_64"
             if (Test-Path $kit) { $candidates.Add($kit) }
             Get-ChildItem $_.FullName -Directory -ErrorAction SilentlyContinue | ForEach-Object {
-                $inner = Join-Path $_.FullName "mingw73_64"
+                $inner = Join-Path $_.FullName "mingw_64"
                 if (Test-Path $inner) { $candidates.Add($inner) }
             }
         }
@@ -112,7 +113,7 @@ function Resolve-QtDir {
 if (-not $QtDir) { $QtDir = Resolve-QtDir -Explicit "" -ProjectRoot $ProjectRoot }
 if (-not $QtDir -or -not (Test-Path (Join-Path $QtDir "bin\windeployqt.exe"))) {
     throw ("找不到 Qt 套件目录。请用 -QtDir 指定，例如：" + [Environment]::NewLine +
-           '  powershell -File package.ps1 -QtDir "D:\Qt\5.13.0\mingw73_64"' + [Environment]::NewLine +
+           '  powershell -File package.ps1 -QtDir "D:\Qt\6.9.3\mingw_64"' + [Environment]::NewLine +
            "也可以设置环境变量 QTDIR 指向该目录。")
 }
 
@@ -120,7 +121,29 @@ $QtBin = Join-Path $QtDir "bin"
 $WindepLoy = Join-Path $QtBin "windeployqt.exe"
 Write-Host "==> 使用 Qt：$QtDir" -ForegroundColor Cyan
 
-$MinGwBin = Join-Path (Split-Path -Parent (Split-Path -Parent $QtDir)) "Tools\mingw730_64\bin"
+# 找配套的 MinGW 工具链 bin（windeployqt --compiler-runtime 要用它拷 libgcc/libstdc++ 等运行时 DLL）。
+# Qt 装在 <root>\Tools\mingw<版本>_64\bin，版本号随 Qt 变，所以按目录通配找而不是写死版本。
+$MinGwBin = ""
+$qtRoot = Split-Path -Parent (Split-Path -Parent $QtDir)   # <root>
+$toolsDir = Join-Path $qtRoot "Tools"
+if (Test-Path $toolsDir) {
+    $mingwBin = Get-ChildItem $toolsDir -Directory -ErrorAction SilentlyContinue |
+        Where-Object { $_.Name -like "mingw*_64" } |
+        ForEach-Object { Join-Path $_.FullName "bin" } |
+        Where-Object { Test-Path (Join-Path $_ "g++.exe") } |
+        Select-Object -First 1
+    if ($mingwBin) { $MinGwBin = $mingwBin }
+}
+if (-not $MinGwBin) {
+    # 退而求其次：用 PATH 里已有的 g++ 所在目录
+    $gpp = Get-Command g++.exe -ErrorAction SilentlyContinue
+    if ($gpp) { $MinGwBin = Split-Path -Parent $gpp.Source }
+}
+if ($MinGwBin) {
+    Write-Host "==> 使用 MinGW：$MinGwBin" -ForegroundColor Cyan
+} else {
+    Write-Host "    ! 找不到 MinGW 工具链，打包出的 exe 可能缺少 libgcc/libstdc++ 运行库。" -ForegroundColor Yellow
+}
 
 $subDir = if ($Config -eq "Debug") { "debug" } else { "release" }
 $exePath = Join-Path (Join-Path $ProjectRoot $BuildDir) (Join-Path $subDir "FileMarker.exe")
@@ -149,7 +172,11 @@ $deployArgs = @(
     "--compiler-runtime",
     "`"$($stageDir)\FileMarker.exe`""
 )
-if ($Config -eq "Debug") { $deployArgs = @("--debug") + $deployArgs }
+# 注意：Qt 6 的 mingw 套件只带 release 版插件（plugins/platforms/qwindows.dll），
+# 没有 qwindowsd.dll 这类调试版插件。带 --debug 时 windeployqt 会去找调试版平台插件，
+# 找不到就报 "Unable to find the platform plugin." 并以退出码 1 失败。
+# 所以这里对 Debug 也按 release 模式部署 —— 运行库（Qt6*.dll）与插件两边通用，
+# Debug 版 exe 链接的正是同一套 Qt6 DLL。
 # windeployqt 会把一些无害的警告（例如找不到 dxcompiler.dll）写到 stderr，
 # 而 $ErrorActionPreference="Stop" 会把 stderr 输出当成致命错误直接中断脚本。
 # 这里临时放宽：真正的失败用退出码判断。
@@ -174,14 +201,16 @@ if (Test-Path $libDir) {
 }
 # Qt 自带控件的中文翻译（文件对话框、消息框的按钮等）。
 # windeployqt 会把所有语言的 .qm 都拷过来（几十种、多出 5 MB），这里只留中文。
+# Qt6 的控件文案在 qtbase_*.qm 里，qt_*.qm 是 Qt5 时代的旧文件名，两种都带上以防万一。
+$keepQm = @("qtbase_zh_CN.qm", "qtbase_zh_TW.qm", "qt_zh_CN.qm", "qt_zh_TW.qm")
 $translationsDir = Join-Path $stageDir "translations"
 if (Test-Path $translationsDir) {
-    Get-ChildItem $translationsDir -Filter "qt_*.qm" |
-        Where-Object { $_.Name -notin @("qt_zh_CN.qm", "qt_zh_TW.qm") } |
+    Get-ChildItem $translationsDir -Filter "*.qm" |
+        Where-Object { $_.Name -notin $keepQm } |
         ForEach-Object { Remove-Item $_.FullName -Force }
 }
 $qtTranslationsSrc = Join-Path (Split-Path -Parent $QtBin) "translations"
-foreach ($qm in @("qt_zh_CN.qm", "qt_zh_TW.qm")) {
+foreach ($qm in $keepQm) {
     $src = Join-Path $qtTranslationsSrc $qm
     if (Test-Path $src) {
         New-Item -ItemType Directory -Force -Path $translationsDir | Out-Null

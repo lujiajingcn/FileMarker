@@ -144,7 +144,7 @@ int main(int argc, char *argv[])
     qRegisterMetaType<DirProgressSnapshot>("DirProgressSnapshot");
 
     // 显式设置界面字体。
-    // Qt 5 在 Windows 上会拿 SPI_GETNONCLIENTMETRICS 里的字号，再按**物理** DPI 折算成磅值；
+    // Qt 在 Windows 上默认会拿 SPI_GETNONCLIENTMETRICS 里的字号，再按**物理** DPI 折算成磅值；
     // 150% 缩放的 4K 屏上会算出 6pt（还退化成宋体），实际画出来只有 12 物理像素 ——
     // 这就是"换显示器后字变小"的根因。这里改成按像素设定，直接算成"系统字号 × 缩放比"。
     applySystemUiFont();
@@ -153,7 +153,7 @@ int main(int argc, char *argv[])
     a.setApplicationVersion(QStringLiteral("1.0.0"));
 
     // Qt 自带控件（文件对话框、消息框的标准按钮等）的中文文案要靠翻译文件。
-    // Qt6 把控件文案拆成了 qtbase_zh_CN.qm（Qt5 时代是 qt_zh_CN.qm），两个都试一遍：
+    // Qt6 把控件文案拆成了 qtbase_zh_CN.qm（旧版是 qt_zh_CN.qm），两个都试一遍：
     // 先找 exe 旁边的 translations（打包版），再退回 Qt 安装目录。
     QTranslator qtTranslator;
     const QString sExeTr = a.applicationDirPath() + QStringLiteral("/translations/");

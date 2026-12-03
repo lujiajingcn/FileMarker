@@ -675,7 +675,7 @@ void FormPageFiles::onBtnRefreshClicked()
     if (curIndex.isValid())
     {
         // 清空标签缓存，强制重新枚举 ADS（QFileSystemModel 本身通过文件监视器自动感知文件增删，
-        // 这里只需保证标签列刷新；Qt5 的 QFileSystemModel 没有 refresh() 接口）。
+        // 这里只需保证标签列刷新；QFileSystemModel 没有 refresh() 接口）。
         m_modelFiles->clearTagCache();
         m_filesTree->setRootIndex(curIndex);
         m_filesList->setRootIndex(curIndex);

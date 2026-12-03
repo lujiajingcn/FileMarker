@@ -1,9 +1,8 @@
 # FileMarker Qt6 迁移说明
 
 - 迁移日期：2026-11-12
-- 目标环境：**Qt 6.9.3（mingw_64）+ MinGW 13.1.0**
-- 旧环境：Qt 5.13.0 + MinGW 7.3（已卸载）
-- **Qt5 支持已彻底移除**（不依赖 Qt5Compat 模块）
+- 当前环境：**Qt 6.9.3（mingw_64）+ MinGW 13.1.0**
+- **Qt5 支持已彻底移除**（不依赖 Qt5Compat 模块），源码中无任何 Qt5 兼容分支
 
 ---
 
@@ -90,8 +89,9 @@ Qt6 本身的 DLL 可以从 `E:\V_C\Qt\6.9.3\mingw_64\bin` 取，或打包时用
 
 ## 四、注意事项
 
-1. **旧构建目录（Qt5）已失效**：`build-review/`、`tests/build/` 里的 Makefile 指向已卸载的 Qt5 路径，可以删除。
-2. **不再为 Qt5 保留兼容代码**：源码里已无 `QT_VERSION < 6` 分支、无 `QTextCodec` / `QRegExp` / `QDesktopWidget` 等 Qt5 专属 API。
+1. **不要再引用 Qt5 时代的构建路径**：本工程的构建目录是 `build-qt6` 与 `tests/build-qt6`，
+   Qt Creator 影子构建是 `build/Desktop_Qt_6_9_3_*`。
+2. **源码里无 Qt5 兼容代码**：无 `QT_VERSION < 6` 分支、无 `QTextCodec` / `QRegExp` / `QDesktopWidget` 等 Qt5 专属 API。
 3. 若以后要发布安装包，记得带上：
    - Qt6 运行库（`Qt6Core/Gui/Widgets/Sql/Network.dll`）
    - 插件目录：`platforms/`、`sqldrivers/`（qsqlite）、`imageformats/`、`styles/`
