@@ -53,6 +53,14 @@ KEEP_ALIVE = (os.environ.get("FM_AI_KEEP_ALIVE") or "30m").strip() or "30m"
 
 OLLAMA_URL = "http://localhost:11434"
 
+# 本机 Ollama 是本机服务，绝不能走系统代理。
+# requests 默认会读 HTTP_PROXY / http_proxy 环境变量，而 NO_PROXY 不一定包含
+# localhost —— 实测在「设了 HTTP_PROXY 且 NO_PROXY 不含 localhost」的机器上，
+# requests.get("http://localhost:11434") 会把请求丢给代理并直接 ProxyError，
+# 结果是「明明装了 Ollama 却连不上」。
+# 空字符串表示「不使用代理」，对 requests 是显式禁用该协议的代理。
+NO_PROXY_LOCAL = {"http": "", "https": ""}
+
 # 某些网络会拦截 SNI=api.deepseek.com 的 TLS 握手（现象：连接被 reset 10054）。
 # DeepSeek 官方域名 CNAME 到下面的 CloudFront 域名，其证书可正常校验；
 # 直连失败时改连该域名、Host 头仍保持 api.deepseek.com，即可绕过 SNI 拦截。
@@ -154,7 +162,7 @@ def start_ollama_llm(commond):
 
 def is_ollama_running(url=OLLAMA_URL):
     try:
-        response = requests.get(f"{url}/api/tags", timeout=5)
+        response = requests.get(f"{url}/api/tags", timeout=5, proxies=NO_PROXY_LOCAL)
         return response.status_code == 200
     except (ConnectionError, Timeout):
         return False
@@ -163,9 +171,13 @@ def is_ollama_running(url=OLLAMA_URL):
 
 
 def is_model_available(model, url=OLLAMA_URL):
-    """检查指定模型是否已通过 ollama 安装，避免缺失模型时静默跳过。"""
+    """检查指定模型是否已通过 ollama 安装，避免缺失模型时静默跳过。
+
+    匹配规则：用户填 "qwen2.5" 视为 "qwen2.5:7b"（Ollama 的默认 tag 规则），
+    所以这里允许前缀匹配。
+    """
     try:
-        r = requests.get(f"{url}/api/tags", timeout=5)
+        r = requests.get(f"{url}/api/tags", timeout=5, proxies=NO_PROXY_LOCAL)
         if r.status_code != 200:
             return False
         models = [m.get("name", "") for m in r.json().get("models", [])]
@@ -189,8 +201,9 @@ def _ollama_generate(payload, timeout=None):
     payload.setdefault("keep_alive", KEEP_ALIVE)
     try:
         # 用 (连接, 读取) 双超时：分开设才能给出"模型加载慢"而不是笼统的超时。
+        # proxies=NO_PROXY_LOCAL：本机服务不走系统代理。
         r = requests.post(f"{OLLAMA_URL}/api/generate", json=payload,
-                          stream=True, timeout=(10, nTimeout))
+                          stream=True, timeout=(10, nTimeout), proxies=NO_PROXY_LOCAL)
     except Timeout:
         raise RuntimeError(
             "模型推理超时（%d 秒）：模型已加载，但生成标签太慢。\n"
@@ -225,16 +238,75 @@ def is_model_loaded(model, url=OLLAMA_URL):
     """检查模型当前是否已驻留在 Ollama 内存里。
 
     /api/ps 只列出「已加载」的模型。冷加载要 200 多秒，所以能复用就复用。
+
+    匹配必须严格相等：这里判的是「内存里驻留的到底是谁」，
+    而 is_model_available() 判的是「用户填的名字指向哪个模型」。
+    两者语义不同，不能共用前缀匹配 —— 否则 model="qwen2.5" 会匹配上
+    驻留的 "qwen2.5:7b"（其实是不同模型），误判成「已驻留」而跳过预热。
     """
     try:
-        r = requests.get(f"{url}/api/ps", timeout=5)
+        r = requests.get(f"{url}/api/ps", timeout=5, proxies=NO_PROXY_LOCAL)
         if r.status_code != 200:
             return False
         names = [m.get("name", "") for m in r.json().get("models", [])]
-        return any(model == n or model.startswith(n + ":") or n.startswith(model + ":")
-                   for n in names)
+        return model in names
     except Exception:
         return False
+
+
+def _avail_mem_gb():
+    """返回本机可用物理内存（GB）；取不到返回 None。
+
+    Windows 上用 ctypes 调 GlobalMemoryStatusEx，不额外依赖 psutil。
+    """
+    try:
+        import ctypes
+
+        class _MS(ctypes.Structure):
+            _fields_ = [
+                ("dwLength", ctypes.c_ulong),
+                ("dwMemoryLoad", ctypes.c_ulong),
+                ("ullTotalPhys", ctypes.c_ulonglong),
+                ("ullAvailPhys", ctypes.c_ulonglong),
+                ("ullTotalPageFile", ctypes.c_ulonglong),
+                ("ullAvailPageFile", ctypes.c_ulonglong),
+                ("ullTotalVirtual", ctypes.c_ulonglong),
+                ("ullAvailVirtual", ctypes.c_ulonglong),
+                ("ullAvailExtendedVirtual", ctypes.c_ulonglong),
+            ]
+
+        st = _MS()
+        st.dwLength = ctypes.sizeof(st)
+        if not ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(st)):
+            return None
+        return st.ullAvailPhys / (1024.0 ** 3)
+    except Exception:
+        return None
+
+
+def _mem_diagnose(model):
+    """加载失败时给出「内存够不够」的真实原因。
+
+    背景（2026-12-03 实测）：Ollama 冷加载失败时报的是
+    "timed out waiting for llama runner to start"，看起来像超时，
+    但真正原因常常是**内存不足**——加载器分配不到内存，进程进度为 0，
+    一直卡到服务端自己的超时才放弃。
+    受控 A/B：同一台机器上换个干净的服务实例，同样的模型 50 秒就加载成功。
+    所以失败时先看内存，比让用户去调超时更有效。
+    """
+    avail = _avail_mem_gb()
+    if avail is None:
+        return ""
+    # 粗略估算：7B Q4 量化模型运行时约需 6GB（文件 4.7GB + KV cache + 计算缓冲）
+    need = 6.0
+    if avail < need:
+        return ("\n检测到本机可用内存仅 %.1f GB，而加载 %s 大约需要 %d GB —— "
+                "这才是失败的主因（服务端的报错文案是「加载超时」，容易误判）。\n"
+                "可尝试：关闭占内存的程序（浏览器/IDE）、改用更小的模型"
+                "（如 qwen2.5:3b）、或重启 Ollama 服务（长期运行的实例可能已累积异常状态）。"
+                % (avail, model, int(need)))
+    return ("\n本机可用内存 %.1f GB，理论上够用 —— 若反复失败，"
+            "很可能是 Ollama 服务实例自身状态异常，请重启 Ollama 后重试。" % avail)
 
 
 def warmup_model(model):
@@ -257,17 +329,35 @@ def warmup_model(model):
     }
     try:
         r = requests.post(f"{OLLAMA_URL}/api/generate", json=payload,
-                          timeout=(10, LOAD_TIMEOUT))
+                          timeout=(10, LOAD_TIMEOUT), proxies=NO_PROXY_LOCAL)
         if r.status_code != 200:
+            # 服务端 500 多半是加载失败。取它的原始错误（"timed out waiting for
+            # llama runner to start" / "not enough memory" 等）比只报 HTTP 500 有用得多。
+            detail = ""
+            try:
+                detail = (r.json().get("error") or "").strip()
+            except Exception:
+                detail = (r.text or "")[:200].strip()
+            msg = "Ollama 返回 HTTP %d" % r.status_code
+            if detail:
+                msg += "：%s" % detail
+            # 只有「加载类」失败才附内存诊断：
+            # 404 = 模型没装、400 = 请求有问题，这些跟内存无关，
+            # 硬塞内存提示只会把真正的原因淹掉。
+            bLoadFailure = (r.status_code == 500) or ("timed out waiting" in detail) \
+                or ("not enough memory" in detail) or ("out of memory" in detail)
             return {"ok": False, "model": model,
-                    "error": "Ollama 返回 HTTP %d" % r.status_code}
+                    "error": msg + (_mem_diagnose(model) if bLoadFailure else "")}
         return {"ok": True, "model": model,
                 "seconds": round(time.time() - t0, 1)}
     except Timeout:
         return {"ok": False, "model": model,
-                "error": "预热超时（%d 秒），请检查 Ollama 服务与模型文件" % LOAD_TIMEOUT}
+                "error": ("预热超时（%d 秒）—— 注意：Ollama 冷加载期间不返回任何数据，"
+                           "真正的超时判定在服务端（其 OLLAMA_LOAD_TIMEOUT，默认 5 分钟）。"
+                           % LOAD_TIMEOUT) + _mem_diagnose(model)}
     except Exception as e:
-        return {"ok": False, "model": model, "error": "%s: %s" % (type(e).__name__, e)}
+        return {"ok": False, "model": model,
+                "error": "%s: %s" % (type(e).__name__, e)}
 
 
 def ensure_model_loaded(model):
@@ -283,12 +373,11 @@ def ensure_model_loaded(model):
     print("模型 %s 未驻留，正在加载（最多 %d 秒）…" % (model, LOAD_TIMEOUT), file=sys.stderr)
     r = warmup_model(model)
     if not r.get("ok"):
+        # warmup_model 的错误里已带内存诊断（_mem_diagnose），这里不再重复罗列
+        # 可能的原因，避免把「内存不足」淹没在一堆猜测里。
         raise RuntimeError(
             "模型加载失败：%s\n"
-            "加载用时预算 %d 秒（与单文件超时分开计算）。\n"
-            "常见原因：内存不足（无独显时 7B 模型需约 8GB）、磁盘慢、模型文件损坏。\n"
-            "可尝试：改用更小的模型（如 qwen2.5vl:3b）、关闭占内存的程序，"
-            "或调大【AI 打标设置】里的「模型加载超时」。"
+            "（加载用时预算 %d 秒，与单文件超时分开计算）"
             % (r.get("error", "未知错误"), LOAD_TIMEOUT))
     return True, r.get("seconds", 0.0)
 
@@ -510,13 +599,47 @@ def tag_image_cloud(file_path):
 # ============================================================
 # 文本提取
 # ============================================================
+# 打标只需要前几千字（build_text_prompt 会截断）。
+# 提取时就限量，避免为一个 500 页 PDF 把几十万字全读进内存再丢掉。
+MAX_EXTRACT_CHARS = 20000
+
+
+def _read_text_file(file_path):
+    """读纯文本文件，自动探测编码。
+
+    以前固定用 encoding="utf8", errors="ignore"：
+    中文 Windows 上的 .txt/.csv 常是 GBK，按 utf8 解码得到的是乱码
+    （实测 '这是一段中文说明文字'.encode('gbk') 按 utf8+ignore 解码只剩 'һ˵'），
+    而且 errors="ignore" 会静默丢弃字节，不报任何错 ——
+    结果就是「标签生成成功但内容全是乱码」，很难排查。
+
+    策略：先试 utf-8（含 BOM），失败再试 gbk（中文 Windows 常用），
+    都失败才退回 utf-8+replace（保证不抛异常）。
+    """
+    try:
+        with open(file_path, "rb") as f:
+            raw = f.read(MAX_EXTRACT_CHARS * 4)
+    except OSError:
+        raise
+
+    if raw.startswith(b"\xef\xbb\xbf"):        # UTF-8 BOM
+        return raw[3:].decode("utf-8", errors="replace")
+
+    for enc in ("utf-8", "gbk"):
+        try:
+            return raw.decode(enc)
+        except UnicodeDecodeError:
+            continue
+    # 两种都失败（可能是其它编码或二进制内容）：用 replace 保证不抛
+    return raw.decode("utf-8", errors="replace")
+
+
 def extract_text(file_path):
     ext = file_path.lower()
 
     # 纯文本：不需要第三方库
     if ext.endswith(TEXT_EXTS):
-        with open(file_path, "r", encoding="utf8", errors="ignore") as f:
-            return f.read()
+        return _read_text_file(file_path)[:MAX_EXTRACT_CHARS]
 
     if ext.endswith(PDF_EXTS):
         try:
@@ -524,7 +647,19 @@ def extract_text(file_path):
         except ImportError as e:
             raise DependencyError(f"pypdf 未安装（pip install pypdf）：{e}")
         reader = PdfReader(file_path)
-        return "\n".join([page.extract_text() or "" for page in reader.pages])
+        # 逐页提取，攒够上限就停 —— 不再把整份 PDF 的文字全读进内存。
+        parts = []
+        total = 0
+        for page in reader.pages:
+            try:
+                txt = page.extract_text() or ""
+            except Exception:
+                txt = ""
+            parts.append(txt)
+            total += len(txt)
+            if total >= MAX_EXTRACT_CHARS:
+                break
+        return "\n".join(parts)[:MAX_EXTRACT_CHARS]
 
     if ext.endswith(DOCX_EXTS):
         try:
@@ -532,7 +667,14 @@ def extract_text(file_path):
         except ImportError as e:
             raise DependencyError(f"python-docx 未安装（pip install python-docx）：{e}")
         doc = Document(file_path)
-        return "\n".join([p.text for p in doc.paragraphs])
+        parts = []
+        total = 0
+        for p in doc.paragraphs:
+            parts.append(p.text)
+            total += len(p.text)
+            if total >= MAX_EXTRACT_CHARS:
+                break
+        return "\n".join(parts)[:MAX_EXTRACT_CHARS]
 
     # 图片交给视觉模型；其它类型由 main() 判为不支持
     return None
@@ -572,16 +714,19 @@ def main():
     ollama_proc = None
     try:
         if len(sys.argv) >= 2 and sys.argv[1] == "--probe":
-            print(json.dumps(probe_cloud(), ensure_ascii=False))
+            # ensure_ascii=True（默认）：输出纯 ASCII（中文转成 \uXXXX）。
+            # 必须这样 —— C++ 端用 QJsonDocument::fromJson() 解析，只认 UTF-8；
+            # 而中文 Windows（ACP=936）下 Python 的 stdout 默认是 GBK，
+            # 用 ensure_ascii=False 会写出 GBK 字节 -> C++ 解析失败、界面只显乱码。
+            print(json.dumps(probe_cloud()))
             return
 
         if len(sys.argv) >= 2 and sys.argv[1] == "--warmup":
             model = sys.argv[2] if len(sys.argv) >= 3 else ""
             if not model:
-                print(json.dumps({"ok": False, "error": "缺少要预热 Ollama 的模型名"},
-                                 ensure_ascii=False))
+                print(json.dumps({"ok": False, "error": "缺少要预热 Ollama 的模型名"}))
                 return
-            print(json.dumps(warmup_model(model), ensure_ascii=False))
+            print(json.dumps(warmup_model(model)))
             return
 
         if len(sys.argv) < 2:

@@ -9,6 +9,7 @@
 #include <QEventLoop>
 #include <QFormLayout>
 #include <QGroupBox>
+#include <QHBoxLayout>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
@@ -23,6 +24,7 @@
 #include <QPushButton>
 #include <QRadioButton>
 #include <QSpinBox>
+#include <QThread>
 #include <QTimer>
 #include <QNetworkProxy>
 #include <QSignalBlocker>
@@ -309,6 +311,28 @@ DlgAiSettings::DlgAiSettings(QWidget *parent)
     warmupLayout->addWidget(m_warmupResult, 1);
     ollamaForm->addRow(QString(), warmupRow);
     connect(m_btnWarmup, &QPushButton::clicked, this, &DlgAiSettings::warmupModels);
+
+    // 【重启 Ollama 服务】：让服务端拿到新的 OLLAMA_LOAD_TIMEOUT / OLLAMA_KEEP_ALIVE。
+    //
+    // 为什么需要这个按钮：服务端超时与保活是 **进程环境变量**，只能在启动
+    // ollama serve 的那一刻生效。如果服务是用户自己（托盘/命令行）启动的，
+    // 程序拿不到它的环境变量，改设置也不会影响正在跑的那个实例 ——
+    // 结果就是「加载超时调到 600 秒也没用」，用户反复点 AI 都是同样结果。
+    // 这个按钮把「重启服务」这个缺失的可执行动作补上。
+    auto *restartRow = new QWidget(ollamaBox);
+    auto *restartLayout = new QHBoxLayout(restartRow);
+    restartLayout->setContentsMargins(0, 0, 0, 0);
+    m_btnRestartOllama = new QPushButton(tr("重启 Ollama 服务"), restartRow);
+    m_btnRestartOllama->setToolTip(
+        tr("结束当前 Ollama 服务并用新的设置重新启动。\n"
+           "「模型加载超时」和「模型保活」是服务端进程的环境变量，\n"
+           "只有重启服务后才会生效。"));
+    m_restartResult = new QLabel(restartRow);
+    m_restartResult->setWordWrap(true);
+    restartLayout->addWidget(m_btnRestartOllama);
+    restartLayout->addWidget(m_restartResult, 1);
+    ollamaForm->addRow(QString(), restartRow);
+    connect(m_btnRestartOllama, &QPushButton::clicked, this, &DlgAiSettings::restartOllamaService);
 
     mainLayout->addWidget(ollamaBox);
 
@@ -780,4 +804,76 @@ void DlgAiSettings::warmupModels()
     (*pIdx)++;
     pProc->start(sProg, QStringList() << sScript << QStringLiteral("--warmup")
                                       << qLModels.first());
+}
+
+/**
+ * 【重启 Ollama 服务】：让服务端拿到新的 OLLAMA_LOAD_TIMEOUT / OLLAMA_KEEP_ALIVE。
+ *
+ * 为什么必须有这个动作（2026-12-03 实测）：
+ *  - 这两个是 **服务端进程的环境变量**，只在启动 ollama serve 那一刻生效；
+ *  - 已经跑着的服务（本机最常见的就是托盘版启动的）拿不到新值，
+ *    改设置对它完全无效；
+ *  - QProcess::startDetached 没有 QProcessEnvironment 重载（Qt 6.9.3），
+ *    只能靠 qputenv 让新实例继承 —— 所以必须走「结束旧的 → 起新的」这条路。
+ *
+ * 另外，长期运行的实例可能自身状态异常（实测：同机同模型，干净实例 50 秒
+ * 加载成功，跑了很久的旧实例 300 秒失败；重启即恢复），重启也能一并解决。
+ */
+void DlgAiSettings::restartOllamaService()
+{
+    const QString sOllama = Utility::resolveOllamaExe();
+    if (sOllama.isEmpty()) {
+        m_restartResult->setText(tr("找不到 Ollama 可执行文件"));
+        m_restartResult->setStyleSheet(QStringLiteral("color:#b42318;"));
+        return;
+    }
+
+    // 服务端环境变量：先写进本进程环境，新起的实例才会继承。
+    // OLLAMA_LOAD_TIMEOUT 用的是「秒」为单位的整数字符串（Ollama 接受这种写法）。
+    const int nLoadTimeout = qBound(60, m_loadTimeout->value(), 1800);
+    qputenv("OLLAMA_LOAD_TIMEOUT", QByteArray::number(nLoadTimeout) + "s");
+    qputenv("OLLAMA_KEEP_ALIVE", QByteArray("30m"));
+
+    // 模型目录也要一并带上：便携包的模型在 ai/models 下，
+    // 新实例若不知道目录就找不到模型（/api/tags 会是空的）。
+    bool bPortable = false;
+    const QString sModels = Utility::resolveOllamaModelsDir(
+                m_ollamaModelsDir->text().trimmed(), &bPortable);
+    if (!sModels.isEmpty())
+        qputenv("OLLAMA_MODELS", sModels.toLocal8Bit());
+
+    m_btnRestartOllama->setEnabled(false);
+    m_restartResult->setText(tr("正在重启 Ollama 服务…"));
+    m_restartResult->setStyleSheet(QStringLiteral("color:#666;"));
+
+    // 重启要杀进程、等端口释放、等新实例就绪，放到后台线程做，别卡住对话框。
+    auto *pWork = new QThread(this);
+    connect(pWork, &QThread::finished, pWork, &QObject::deleteLater);
+    auto *pResult = new QString();
+    auto *pOk = new bool(false);
+
+    QThread *pThread = pWork;
+    connect(pThread, &QThread::started, pThread, [pThread, sOllama, pResult, pOk]() {
+        QString sErr;
+        const bool bOk = Utility::restartOllamaServer(sOllama, &sErr, true);
+        *pOk = bOk;
+        *pResult = sErr;
+    });
+
+    connect(pThread, &QThread::finished, this, [this, pWork, pResult, pOk]() {
+        m_btnRestartOllama->setEnabled(true);
+        if (*pOk) {
+            m_restartResult->setText(tr("Ollama 服务已重启，新的加载超时与保活设置已生效"));
+            m_restartResult->setStyleSheet(QStringLiteral("color:#1a7f37;"));
+        } else {
+            m_restartResult->setText(tr("重启失败：%1").arg(
+                                         pResult->isEmpty() ? tr("未知原因") : *pResult));
+            m_restartResult->setStyleSheet(QStringLiteral("color:#b42318;"));
+        }
+        delete pResult;
+        delete pOk;
+        pWork->deleteLater();
+    });
+
+    pWork->start();
 }

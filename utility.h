@@ -87,6 +87,36 @@ public:
      **/
     static QStringList splitLabelsPreservingExisting(const QString &sLabels,
                                                      const QStringList &existingTags);
+
+    /**
+     ** Ollama 服务是否在监听 11434 端口。
+     ** 用 TCP 连接探测而不是发 HTTP 请求 —— 服务正忙于加载模型时，
+     ** /api/tags 要等 2 秒以上，而端口探测是瞬时的。
+     **/
+    static bool isOllamaServerUp();
+
+    /**
+     ** 结束「指定路径的那个」Ollama 服务进程。
+     **
+     ** 必须按可执行文件完整路径精确匹配，不能按镜像名 taskkill /IM ollama.exe：
+     ** 那会把用户自己装的系统版 Ollama 以及托盘程序 ollama app.exe 一起干掉。
+     ** 返回 true 表示已成功结束（或本来就没有匹配的进程）。
+     **/
+    static bool killOllamaByPath(const QString &sOllamaExe, QString *psError = nullptr);
+
+    /**
+     ** 重启本机 Ollama 服务：先结束旧实例，再用当前进程的环境变量启动新的。
+     **
+     ** 为什么必须重启：「模型加载超时」(OLLAMA_LOAD_TIMEOUT) 与「模型保活」
+     ** (OLLAMA_KEEP_ALIVE) 都是 **服务端进程的环境变量**，只在启动那一刻生效。
+     ** 已经跑着的实例拿不到新值 —— 改设置对它是无效的。
+     ** QProcess::startDetached 没有 QProcessEnvironment 重载，
+     ** 所以只能靠 qputenv 让子进程继承（调用方需先设好这两个变量）。
+     **
+     ** psError 非空时失败原因写进去；bWaitReady 为 true 时会等端口就绪。
+     **/
+    static bool restartOllamaServer(const QString &sOllamaExe, QString *psError = nullptr,
+                                    bool bWaitReady = true);
 };
 
 #endif // UTILITY_H

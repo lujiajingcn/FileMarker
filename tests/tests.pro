@@ -16,7 +16,11 @@
 # 建测试文件，跑完自动删除，不会碰用户的真实文件。
 #-------------------------------------------------------------------------------
 
-QT += core testlib
+# 注意：这里必须链 network —— utility.cpp 里的 Utility::isOllamaServerUp()
+# 用 QTcpSocket 探测 Ollama 服务的 11434 端口（HTTP 探测在服务忙于加载模型时
+# 要等 2 秒以上，端口探测是瞬时的）。少链 network 会编译失败：
+#   QTcpSocket: No such file or directory
+QT += core testlib network
 QT -= gui
 
 CONFIG += console c++17

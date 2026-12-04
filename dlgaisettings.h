@@ -35,6 +35,8 @@ private:
     void applyOllamaTemplate(int index);
     void testConnection();
     void warmupModels();
+    /** 重启本机的 Ollama 服务，让服务端拿到新的 OLLAMA_LOAD_TIMEOUT / OLLAMA_KEEP_ALIVE。 */
+    void restartOllamaService();
     bool validate(QString *psError) const;
 
     QRadioButton *m_rbOllama = nullptr;
@@ -57,8 +59,10 @@ private:
     QSpinBox  *m_timeout = nullptr;
     QSpinBox  *m_loadTimeout = nullptr;
     QPushButton *m_btnWarmup = nullptr;
+    QPushButton *m_btnRestartOllama = nullptr;
     QLabel    *m_testResult = nullptr;
     QLabel    *m_warmupResult = nullptr;
+    QLabel    *m_restartResult = nullptr;
 
     AiSettings m_loaded;
 };

@@ -9,7 +9,6 @@
 #include <QRegularExpression>
 #include <QSettings>
 #include <QStandardPaths>
-#include <QTcpSocket>
 #include <QThread>
 
 #ifdef Q_OS_WIN
@@ -281,9 +280,9 @@ bool ThreadAIPrepare::pipAvailable(const QString &sPython)
 
 bool ThreadAIPrepare::serverUp()
 {
-    QTcpSocket socket;
-    socket.connectToHost(QStringLiteral("127.0.0.1"), 11434);
-    return socket.waitForConnected(1200);
+    // 委托给 Utility 的公共实现（设置对话框的【重启 Ollama 服务】也用它），
+    // 避免两处端口探测逻辑各写一份、以后改一处忘另一处。
+    return Utility::isOllamaServerUp();
 }
 
 bool ThreadAIPrepare::stepPython(QString *psPython, QString *psError)
@@ -501,54 +500,18 @@ bool ThreadAIPrepare::restartOllamaServer(const QString &sOllama, QString *psErr
 {
     log(tr("Ollama 服务已在运行，正在重启以应用新的模型目录…"));
 
-    // 只结束「我们即将重启的那个 ollama.exe」（按可执行文件完整路径精确匹配），
-    // 不能按镜像名 taskkill /IM ollama.exe —— 那会把用户自己装的系统版 Ollama
-    // 以及托盘程序 ollama app.exe 一起干掉。
-    // 用 PowerShell 读进程的可执行文件路径，逐个比对后只杀匹配的那个。
-#ifdef Q_OS_WIN
+    // 结束旧实例 + 启动新实例的公共实现见 Utility::restartOllamaServer()
+    // （设置对话框的【重启 Ollama 服务】按钮也用它，两处行为一致）。
+    QString sErr;
+    if (!Utility::restartOllamaServer(sOllama, &sErr, false))
     {
-        const QString sTarget = QDir::toNativeSeparators(QFileInfo(sOllama).absoluteFilePath());
-        // PowerShell 单引号字符串里，内部的单引号要写成两个，否则路径里的引号会截断脚本
-        QString sTargetEsc = sTarget;
-        sTargetEsc.replace(QLatin1Char('\''), QLatin1String("''"));
-        const QString sCmd = QStringLiteral(
-            "Get-CimInstance Win32_Process -Filter \"Name='ollama.exe'\" | "
-            "ForEach-Object { if ($_.ExecutablePath -and "
-            "$_.ExecutablePath -eq '%1') { Stop-Process -Id $_.ProcessId -Force } }")
-                .arg(sTargetEsc);
-        QProcess killer;
-        killer.setProcessChannelMode(QProcess::MergedChannels);
-        killer.start(QStringLiteral("powershell.exe"),
-                     QStringList() << QStringLiteral("-NoProfile") << QStringLiteral("-NonInteractive")
-                                   << QStringLiteral("-Command") << sCmd);
-        if (!killer.waitForStarted(15000)) {
-            if (psError != nullptr)
-                *psError = tr("无法结束旧的 Ollama 服务（启动 PowerShell 失败）");
-            return false;
-        }
-        killer.waitForFinished(30000);
-    }
-#else
-    {
-        QProcess killer;
-        killer.start(QStringLiteral("pkill"), QStringList() << QStringLiteral("-f")
-                                                            << QStringLiteral("ollama serve"));
-        killer.waitForFinished(15000);
-    }
-#endif
-
-    // 等端口释放
-    for (int i = 0; i < 20 && serverUp(); ++i)
-        QThread::msleep(200);
-    if (serverUp()) {
         if (psError)
-            *psError = tr("无法停止旧的 Ollama 服务，请在托盘退出 Ollama 后重试");
+            *psError = sErr;
         return false;
     }
 
     log(tr("正在后台启动 ollama serve（模型目录：%1）…")
             .arg(QDir::toNativeSeparators(m_sModelsDir)));
-    QProcess::startDetached(sOllama, QStringList() << QStringLiteral("serve"));
 
     for (int nWait = 0; nWait < 90; ++nWait) {
         if (m_bStop) {

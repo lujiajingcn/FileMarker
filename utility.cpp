@@ -9,6 +9,9 @@
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
+#include <QProcess>
+#include <QThread>
+#include <QTcpSocket>
 
 Utility::Utility()
 {
@@ -378,4 +381,109 @@ bool Utility::isADSNameValid(QString sADSName)
         return false;
     }
     return true;
+}
+
+// ============================================================
+// Ollama 服务控制
+// ============================================================
+bool Utility::isOllamaServerUp()
+{
+    // 判断 Ollama 服务是否在监听 11434。
+    //
+    // 为什么不用 HTTP（/api/tags）：服务正忙于加载模型时该接口要等 2 秒以上
+    // （实测），而端口探测是瞬时的，不受模型加载影响。
+    //
+    // 用 QTcpSocket 而不是 QAbstractSocket：后者是抽象类，不能直接实例化。
+    // （单元测试工程已同步加上 QT += network，见 tests/tests.pro）
+    QTcpSocket sock;
+    sock.connectToHost(QStringLiteral("127.0.0.1"), 11434);
+    const bool bUp = sock.waitForConnected(1200);
+    sock.abort();
+    return bUp;
+}
+
+bool Utility::killOllamaByPath(const QString &sOllamaExe, QString *psError)
+{
+    if (sOllamaExe.isEmpty())
+    {
+        if (psError)
+            *psError = QCoreApplication::translate("Utility", "找不到 Ollama 可执行文件");
+        return false;
+    }
+
+#ifdef Q_OS_WIN
+    // 只结束「我们即将重启的那个 ollama.exe」（按可执行文件完整路径精确匹配），
+    // 不能按镜像名 taskkill /IM ollama.exe —— 那会把用户自己装的系统版 Ollama
+    // 以及托盘程序 ollama app.exe 一起干掉。
+    // 用 PowerShell 读进程的可执行文件路径，逐个比对后只杀匹配的那个。
+    const QString sTarget = QDir::toNativeSeparators(QFileInfo(sOllamaExe).absoluteFilePath());
+    // PowerShell 单引号字符串里，内部的单引号要写成两个，否则路径里的引号会截断脚本
+    QString sTargetEsc = sTarget;
+    sTargetEsc.replace(QLatin1Char('\''), QLatin1String("''"));
+    const QString sCmd = QStringLiteral(
+        "Get-CimInstance Win32_Process -Filter \"Name='ollama.exe'\" | "
+        "ForEach-Object { if ($_.ExecutablePath -and "
+        "$_.ExecutablePath -eq '%1') { Stop-Process -Id $_.ProcessId -Force } }")
+            .arg(sTargetEsc);
+    QProcess killer;
+    killer.setProcessChannelMode(QProcess::MergedChannels);
+    killer.start(QStringLiteral("powershell.exe"),
+                 QStringList() << QStringLiteral("-NoProfile") << QStringLiteral("-NonInteractive")
+                               << QStringLiteral("-Command") << sCmd);
+    if (!killer.waitForStarted(15000))
+    {
+        if (psError)
+            *psError = QCoreApplication::translate("Utility", "无法结束旧的 Ollama 服务（启动 PowerShell 失败）");
+        return false;
+    }
+    killer.waitForFinished(30000);
+#else
+    QProcess killer;
+    killer.start(QStringLiteral("pkill"), QStringList() << QStringLiteral("-f")
+                                                        << QStringLiteral("ollama serve"));
+    killer.waitForFinished(15000);
+#endif
+
+    // 等端口释放
+    for (int i = 0; i < 25 && isOllamaServerUp(); ++i)
+        QThread::msleep(200);
+    if (isOllamaServerUp())
+    {
+        if (psError)
+            *psError = QCoreApplication::translate(
+                "Utility", "无法停止旧的 Ollama 服务，请在托盘退出 Ollama 后重试");
+        return false;
+    }
+    return true;
+}
+
+bool Utility::restartOllamaServer(const QString &sOllamaExe, QString *psError, bool bWaitReady)
+{
+    if (!killOllamaByPath(sOllamaExe, psError))
+        return false;
+
+    // QProcess::startDetached 没有 QProcessEnvironment 重载（Qt 6.9.3 只有
+    // startDetached(program, arguments, workingDirectory, pid)），
+    // 所以新实例的环境只能靠父进程的 qputenv 继承 —— 调用方需先设好
+    // OLLAMA_LOAD_TIMEOUT / OLLAMA_KEEP_ALIVE / OLLAMA_MODELS。
+    if (!QProcess::startDetached(sOllamaExe, QStringList() << QStringLiteral("serve")))
+    {
+        if (psError)
+            *psError = QCoreApplication::translate("Utility", "无法启动 Ollama 服务");
+        return false;
+    }
+
+    if (!bWaitReady)
+        return true;
+
+    for (int nWait = 0; nWait < 90; ++nWait)
+    {
+        if (isOllamaServerUp())
+            return true;
+        QThread::msleep(1000);
+    }
+    if (psError)
+        *psError = QCoreApplication::translate(
+            "Utility", "Ollama 服务启动超时，请手动运行 ollama serve 后重试");
+    return false;
 }
