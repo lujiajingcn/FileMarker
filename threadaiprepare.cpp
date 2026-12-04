@@ -645,8 +645,26 @@ bool ThreadAIPrepare::stepModels(const QString &sOllama, QString *psError)
     return true;
 }
 
+/**
+ * 准备阶段**不再预热模型**。
+ *
+ * 原因：预热必须紧贴「用哪个模型处理哪批文件」，否则会变成
+ * 「先把两个模型都预热一遍，再开始打标」——
+ * 文本模型加载完还占着内存，视觉模型接着加载很可能因内存不足失败
+ * （本机 16GB 实测：视觉模型驻留 7.35GB 时，文本模型加载 606 秒后超时）。
+ *
+ * 现在的流程是（见 ThreadAddTagByAI::processGroupedByModel）：
+ *   预热文本模型 → 处理完所有文本文件 → 卸载文本模型
+ *   → 预热视觉模型 → 处理完所有图片 → 卸载视觉模型
+ * 每个模型只加载一次，且同一时刻内存里只有一个模型。
+ */
 bool ThreadAIPrepare::stepWarmup(const QString &sPython, QString *psError)
 {
+    Q_UNUSED(sPython);
+    Q_UNUSED(psError);
+    if (m_ai.isApi())
+        return true;   // 云端是远程调用，不需要预热
+
     QStringList qLModels;
     if (m_bNeedTextModel && !m_sTextModel.isEmpty() && !qLModels.contains(m_sTextModel))
         qLModels << m_sTextModel;
@@ -655,54 +673,10 @@ bool ThreadAIPrepare::stepWarmup(const QString &sPython, QString *psError)
     if (qLModels.isEmpty())
         return true;
 
-    const QString sScript = Utility::aiScriptPath();
-    if (sScript.isEmpty()) {
-        log(tr("找不到 AI 脚本，跳过模型预热；首次打标可能较慢"));
-        return true;
-    }
-
-    for (const QString &sModel : qLModels) {
-        if (m_bStop) {
-            if (psError != nullptr)
-                *psError = tr("已取消");
-            return false;
-        }
-        emit sendStage(tr("预热模型 %1…").arg(sModel));
-        log(tr("正在预热模型 %1（首次加载大模型可能需要几分钟，可点【停止预热】取消）")
-                .arg(sModel));
-
-        // 预热用独立的加载预算（不占用用户的单文件超时）：
-        // 冷加载 7B 模型实测 220 秒，用单文件超时（默认 120 秒）必然超时。
-        QProcessEnvironment env = QProcessEnvironment::systemEnvironment();
-        env.remove("PYTHONHOME");
-        env.remove("PYTHONPATH");
-        env.insert(QStringLiteral("FM_AI_PROVIDER"), QStringLiteral("ollama"));
-        env.insert(QStringLiteral("FM_AI_LOAD_TIMEOUT"), QString::number(m_ai.loadTimeoutSec));
-        env.insert(QStringLiteral("FM_AI_KEEP_ALIVE"), QStringLiteral("30m"));
-
-        QString sWarmError;
-        if (runTool(sPython, QStringList() << sScript << QStringLiteral("--warmup") << sModel,
-                    (m_ai.loadTimeoutSec + 60) * 1000, &sWarmError, tr("预热模型 %1…").arg(sModel),
-                    &env)) {
-            log(tr("模型 %1 已就绪，后续推理会快很多").arg(sModel));
-        } else {
-            if (m_bStop) {
-                if (psError != nullptr)
-                    *psError = tr("已取消");
-                return false;
-            }
-            // 预热失败不阻断打标：模型仍会在首次请求时由 Ollama 自行加载
-            log(tr("模型 %1 预热失败（%2）；首次打标可能较慢").arg(sModel, sWarmError));
-            // 预热失败最常见的原因是「服务端加载超时」（默认 5 分钟不够冷加载 7B）。
-            // 这时打标阶段会重复同样的等待，必须给一条可执行的对策，
-            // 否则用户只能看着每个文件一个个超时。
-            if (sWarmError.contains(QStringLiteral("timed out waiting"))
-                || sWarmError.contains(QStringLiteral("HTTP 500"))) {
-                log(tr("提示：这通常是 Ollama 服务的加载超时不够（默认 5 分钟）。"
-                       "请打开【文件 → AI 打标设置…】点【重启 Ollama 服务】后再打标。"));
-            }
-        }
-    }
+    // 只说明一下，不真的加载：让用户知道接下来会用到哪些模型。
+    log(tr("将按文件类型分组处理，每个模型只加载一次：%1")
+            .arg(qLModels.join(QStringLiteral("、"))));
+    log(tr("（模型会在开始处理对应那批文件时才加载，这样内存里始终只有一个模型）"));
     return true;
 }
 

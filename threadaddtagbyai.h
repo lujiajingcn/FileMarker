@@ -63,6 +63,17 @@ protected:
     /** 处理一组文件；返回 false 表示应提前停止（剩余文件已记入「未处理」）。 */
     bool processFileList(const QStringList &qLFiles, const QString &sGroupLabel);
 
+    /**
+     ** 预热一个本地模型，让它驻留在 Ollama 内存里。
+     ** 每一组开始处理前调用 —— 这才是「一个模型用到底再换下一个」。
+     **
+     ** ⚠️ 成功判定必须看脚本输出的 JSON 的 ok 字段，不能只看进程退出码：
+     ** 脚本 --warmup 失败时依然输出 {"ok": false, ...} 并以 0 退出，
+     ** 只看退出码会把失败当成成功（界面出现「{"ok": false}」后面
+     ** 紧跟「模型已就绪」的矛盾输出）。
+     **/
+    bool warmupModel(const QString &sModel, QString *psError);
+
     /** 卸载某个本地模型，释放它占的内存（切换到下一个模型前调用）。 */
     void releaseOllamaModel(const QString &sModel);
 

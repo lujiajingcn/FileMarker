@@ -27,6 +27,12 @@ private slots:
     void groupsSkipUnsupportedFiles();
     void groupsHandleEmptyAndSingleType();
     void groupsKeepRelativeOrderWithinGroup();
+
+    // ---- 预热结果的正确判定（不能只看进程退出码）----
+    void warmupResultParsesSuccess();
+    void warmupResultDetectsFailure();
+    void warmupResultIgnoresNonJsonLines();
+    void warmupResultHandlesMissingOutput();
 };
 
 #endif // TST_AIMODELGROUP_H

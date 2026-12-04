@@ -136,3 +136,65 @@ void TstAiModelGroup::groupsKeepRelativeOrderWithinGroup()
         QCOMPARE(groups.at(1).qLFiles.at(i), QStringLiteral("i%1.png").arg(i));
     }
 }
+
+// ============ 预热结果的正确判定 ============
+// 脚本 --warmup 失败时依然输出 JSON 并以 0 退出，
+// 只看进程退出码会把「预热失败」当成「预热成功」。
+
+void TstAiModelGroup::warmupResultParsesSuccess()
+{
+    QString sErr;
+    // 实测脚本成功时的真实输出
+    QVERIFY(parseAiWarmupResult(
+        QStringLiteral("{\"ok\": true, \"model\": \"qwen2.5vl:7b\", \"seconds\": 215.6}"),
+        &sErr));
+    QVERIFY(sErr.isEmpty());
+}
+
+void TstAiModelGroup::warmupResultDetectsFailure()
+{
+    QString sErr;
+    // 实测脚本失败时的真实输出（服务端加载超时）
+    // ⚠️ 这个用例是「预热失败被误报成已就绪」那个 bug 的回归测试
+    QVERIFY(!parseAiWarmupResult(
+        QStringLiteral("{\"ok\": false, \"model\": \"qwen2.5:7b\", "
+                       "\"error\": \"Ollama \\u8fd4\\u56de HTTP 500: timed out waiting\"}"),
+        &sErr));
+    QVERIFY(!sErr.isEmpty());
+    QVERIFY(sErr.contains(QStringLiteral("timed out waiting")));
+
+    // 有 error 字段但没有 ok 字段 -> 也算失败（别默认当成成功）
+    sErr.clear();
+    QVERIFY(!parseAiWarmupResult(QStringLiteral("{\"error\": \"boom\"}"), &sErr));
+    QVERIFY(!sErr.isEmpty());
+}
+
+void TstAiModelGroup::warmupResultIgnoresNonJsonLines()
+{
+    QString sErr;
+    // stdout 里混着别的行（日志、进度），要能找到那行 JSON
+    const QString sMixed = QStringLiteral(
+        "模型 qwen2.5:7b 未驻留，正在加载（最多 600 秒）…\n"
+        "some other noise\n"
+        "{\"ok\": true, \"model\": \"qwen2.5:7b\", \"seconds\": 12.3}\n"
+        "trailing line\n");
+    QVERIFY(parseAiWarmupResult(sMixed, &sErr));
+
+    // 混着别的行、且 JSON 表示失败
+    const QString sMixedFail = QStringLiteral(
+        "loading...\n"
+        "{\"ok\": false, \"model\": \"x\", \"error\": \"内存不足\"}\n");
+    sErr.clear();
+    QVERIFY(!parseAiWarmupResult(sMixedFail, &sErr));
+    QVERIFY(sErr.contains(QStringLiteral("内存不足")));
+}
+
+void TstAiModelGroup::warmupResultHandlesMissingOutput()
+{
+    QString sErr;
+    // 没有任何 JSON -> 失败，且错误信息要说清楚（不能当成成功）
+    QVERIFY(!parseAiWarmupResult(QStringLiteral(""), &sErr));
+    QVERIFY(!sErr.isEmpty());
+    QVERIFY(!parseAiWarmupResult(QStringLiteral("进程被杀了\n"), &sErr));
+    QVERIFY(!sErr.isEmpty());
+}

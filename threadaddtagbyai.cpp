@@ -79,6 +79,46 @@ QString findPythonInterpreter()
     }
     return QString();
 }
+
+/**
+ * 组装调用 extract_and_tag.py 用的环境变量。
+ * 打标（addTag）、预热（warmupModel）、卸载（releaseOllamaModel）三处共用，
+ * 避免各处漏传某个变量（比如 ollama.exe 路径）。
+ */
+QProcessEnvironment buildAiScriptEnv(const AiSettings &ai)
+{
+    QProcessEnvironment env = QProcessEnvironment::systemEnvironment();
+    env.remove("PYTHONHOME");
+    env.remove("PYTHONPATH");
+    // 把服务端配置传给脚本（Key 只通过环境变量传，不会出现在命令行/日志里）
+    env.insert(QStringLiteral("FM_AI_PROVIDER"), ai.isApi() ? QStringLiteral("api")
+                                                           : QStringLiteral("ollama"));
+    env.insert(QStringLiteral("FM_AI_TEXT_MODEL"), ai.textModel());
+    env.insert(QStringLiteral("FM_AI_IMAGE_MODEL"), ai.imageModel());
+    env.insert(QStringLiteral("FM_AI_TIMEOUT"), QString::number(ai.timeoutSec));
+    // 模型加载（冷启动）用独立预算，不占用用户的单文件超时。
+    // 无独显机器加载 7B 模型实测 220 秒，用单文件超时（默认 120/200）必然超时。
+    env.insert(QStringLiteral("FM_AI_LOAD_TIMEOUT"), QString::number(ai.loadTimeoutSec));
+    // 模型在内存里保活 30 分钟：打标是一个文件一个进程连续跑的，
+    // 默认 5 分钟保活会在批次中途卸载模型，导致下一个文件又要冷加载。
+    env.insert(QStringLiteral("FM_AI_KEEP_ALIVE"), QStringLiteral("30m"));
+    if (ai.isApi()) {
+        env.insert(QStringLiteral("FM_AI_API_BASE"), ai.apiBase);
+        env.insert(QStringLiteral("FM_AI_API_KEY"), ai.apiKey);
+        if (!ai.apiProxy.isEmpty())
+            env.insert(QStringLiteral("FM_AI_API_PROXY"), ai.apiProxy);
+    } else {
+        // 本地模式：把 ollama.exe 的绝对路径和模型目录告诉脚本。
+        // 便携包内置的 ollama.exe 不在 PATH 里，脚本要靠这个变量才能自己起服务。
+        const QString sOllama = Utility::resolveOllamaExe();
+        if (!sOllama.isEmpty())
+            env.insert(QStringLiteral("FM_AI_OLLAMA_EXE"), sOllama);
+        const QString sModels = Utility::resolveOllamaModelsDir(ai.ollamaModelsDir);
+        if (!sModels.isEmpty())
+            env.insert(QStringLiteral("OLLAMA_MODELS"), sModels);
+    }
+    return env;
+}
 }   // namespace
 
 bool ThreadAddTagByAI::recordFailure(const QString &sFilePath, const QString &sReason,
@@ -279,7 +319,39 @@ void ThreadAddTagByAI::processGroupedByModel()
     // ---- 阶段三：逐组处理 ----
     for (int gi = 0; gi < groups.size(); ++gi) {
         const AiModelGroup &g = groups.at(gi);
-        // 每组开始前说明在用哪个模型 —— 文件顺序与清单不同时，
+        // 每组开始前预热该组的模型 —— 这才是「一个模型用到底再换下一个」：
+        // 文本模型加载一次，把所有文本文件处理完；然后换成视觉模型，
+        // 不再来回切模型、不用反复冷加载。
+        if (!m_ai.isApi() && !g.sModel.isEmpty()) {
+            QString sWarmError;
+            if (!warmupModel(g.sModel, &sWarmError)) {
+                if (TraverseDirectory::isStopped()) {
+                    for (const QString &sFile : g.qLFiles)
+                        m_qLUnprocessed << QStringLiteral("[未处理] ") + sFile;
+                    m_unprocessed += g.qLFiles.size();
+                    for (int gj = gi + 1; gj < groups.size(); ++gj) {
+                        for (const QString &sFile : groups.at(gj).qLFiles)
+                            m_qLUnprocessed << QStringLiteral("[未处理] ") + sFile;
+                        m_unprocessed += groups.at(gj).qLFiles.size();
+                    }
+                    return;
+                }
+                // 预热失败不阻断：Ollama 仍会在首次请求时自行加载模型，
+                // 只是慢一点。把原因说清楚，别让用户以为是磁盘/权限问题。
+                emit sendProcessInfo(tr("模型 %1 预热失败（%2）；该组仍会尝试处理，"
+                                        "首次推理可能较慢").arg(g.sModel, sWarmError));
+                if (sWarmError.contains(QStringLiteral("timed out waiting"))
+                    || sWarmError.contains(QStringLiteral("HTTP 500"))) {
+                    emit sendProcessInfo(tr("提示：这通常是 Ollama 服务的加载超时不够"
+                                            "（默认 5 分钟）。请打开【文件 → AI 打标设置…】"
+                                            "点【重启 Ollama 服务】后再打标。"));
+                }
+            } else {
+                emit sendProcessInfo(tr("模型 %1 已就绪").arg(g.sModel));
+            }
+        }
+
+        // 每组开始时说明在用哪个模型 —— 文件顺序与清单不同时，
         // 用户需要知道这是有意分组，不是出错了。
         emit sendProcessInfo(tr("正在处理%1（%2 个，使用模型 %3）…")
                                  .arg(g.sLabel).arg(g.qLFiles.size()).arg(g.sModel));
@@ -363,14 +435,7 @@ void ThreadAddTagByAI::releaseOllamaModel(const QString &sModel)
 
     emit sendProcessInfo(tr("正在卸载模型 %1，释放内存给下一个模型…").arg(sModel));
 
-    QProcessEnvironment env = QProcessEnvironment::systemEnvironment();
-    env.remove("PYTHONHOME");
-    env.remove("PYTHONPATH");
-    env.insert(QStringLiteral("FM_AI_PROVIDER"), QStringLiteral("ollama"));
-    env.insert(QStringLiteral("FM_AI_OLLAMA_EXE"), Utility::resolveOllamaExe());
-    const QString sModels = Utility::resolveOllamaModelsDir(m_ai.ollamaModelsDir);
-    if (!sModels.isEmpty())
-        env.insert(QStringLiteral("OLLAMA_MODELS"), sModels);
+    QProcessEnvironment env = buildAiScriptEnv(m_ai);
 
     QProcess proc;
     proc.setProcessEnvironment(env);
@@ -380,6 +445,105 @@ void ThreadAddTagByAI::releaseOllamaModel(const QString &sModel)
     // 卸载很快（就是让服务端把模型踢出内存），给 30 秒足够
     if (!proc.waitForFinished(30000))
         proc.kill();
+}
+
+/**
+ * 预热一个本地模型，让它驻留在 Ollama 内存里。
+ *
+ * 关键：**不能只看进程退出码**。
+ * 脚本 --warmup 失败时（比如服务端加载超时）依然会输出
+ * {"ok": false, "model": ..., "error": ...} 并以 0 退出 ——
+ * 只看退出码会把「预热失败」当成「预热成功」，
+ * 界面上就会出现「{"ok": false...}」后面紧跟着「模型已就绪」的矛盾输出。
+ * 所以这里解析 stdout 里的 JSON，看 ok 字段。
+ *
+ * 预热用独立的加载预算（不占用用户的单文件超时）：
+ * 冷加载 7B 模型实测 220 秒，用单文件超时（默认 120/200）必然超时。
+ */
+bool ThreadAddTagByAI::warmupModel(const QString &sModel, QString *psError)
+{
+    if (sModel.isEmpty()) {
+        if (psError != nullptr)
+            *psError = tr("没有要预热的模型");
+        return false;
+    }
+    const QString sScript = Utility::aiScriptPath();
+    if (sScript.isEmpty()) {
+        if (psError != nullptr)
+            *psError = tr("找不到 AI 脚本 extract_and_tag.py");
+        return false;
+    }
+    const QString sPython = findPythonInterpreter();
+    if (sPython.isEmpty()) {
+        if (psError != nullptr)
+            *psError = tr("未找到可用的 Python 解释器（python/python3/py）");
+        return false;
+    }
+
+    emit sendProcessInfo(tr("正在预热模型 %1（首次加载大模型可能需要几分钟）…").arg(sModel));
+
+    QProcess proc;
+    proc.setProcessEnvironment(buildAiScriptEnv(m_ai));
+    proc.start(sPython, QStringList() << sScript << QStringLiteral("--warmup") << sModel);
+    if (!proc.waitForStarted(15000)) {
+        if (psError != nullptr)
+            *psError = tr("无法启动 Python：%1").arg(QDir::toNativeSeparators(sPython));
+        return false;
+    }
+
+    // 轮询等待，让【停止】按钮能及时生效；同时累积 stdout 以便解析结果。
+    //
+    // ⚠️ stdout 与 stderr 要分开收集：
+    //   - stdout 是 JSON，脚本用 ensure_ascii=True 输出纯 ASCII，fromUtf8 没问题；
+    //   - stderr 是中文日志，中文 Windows 下 Python 按 ACP(936) 编码输出 GBK 字节，
+    //     用 fromUtf8 解会变成乱码，还会把 JSON 行粘在一起导致解析失败。
+    const int nTimeoutMs = (m_ai.loadTimeoutSec + 60) * 1000;
+    QElapsedTimer timer;
+    timer.start();
+    QString sStdout;
+    int nNextTickMs = 30000;
+    bool bStopped = false;
+    while (proc.state() != QProcess::NotRunning) {
+        if (TraverseDirectory::isStopped()) {
+            proc.kill();
+            proc.waitForFinished(3000);
+            bStopped = true;
+            break;
+        }
+        proc.waitForReadyRead(250);
+        sStdout += QString::fromUtf8(proc.readAllStandardOutput());
+        proc.readAllStandardError();   // stderr 是 GBK 字节，只排空不解析
+        if (timer.elapsed() > nTimeoutMs) {
+            proc.kill();
+            proc.waitForFinished(3000);
+            if (psError != nullptr)
+                *psError = tr("预热超时（超过 %1 分钟）").arg(nTimeoutMs / 60000);
+            return false;
+        }
+        // 每 30 秒报一次「已等待 N 秒」，秒数持续递增（否则用户以为卡死）
+        if (timer.elapsed() >= nNextTickMs) {
+            nNextTickMs += 30000;
+            emit sendProcessInfo(tr("……仍在进行，已等待 %1 秒").arg(timer.elapsed() / 1000));
+        }
+    }
+    if (bStopped) {
+        if (psError != nullptr)
+            *psError = tr("已取消");
+        return false;
+    }
+    sStdout += QString::fromUtf8(proc.readAllStandardOutput());
+    proc.readAllStandardError();
+
+    // 解析脚本输出：{"ok": true/false, "model": ..., "error": ...}
+    // 成功判定看 ok 字段，不看进程退出码 ——
+    // 脚本预热失败时也会以 0 退出，只看退出码会把失败当成成功。
+    QString sResultError;
+    if (!parseAiWarmupResult(sStdout, &sResultError)) {
+        if (psError != nullptr)
+            *psError = sResultError;
+        return false;
+    }
+    return true;
 }
 
 void ThreadAddTagByAI::reportFileResults()
@@ -491,36 +655,7 @@ bool ThreadAddTagByAI::addTag(const QFileInfo& info)
     QStringList args;
     args << script << sUploadPath;
 
-    QProcessEnvironment env = QProcessEnvironment::systemEnvironment();
-    env.remove("PYTHONHOME");
-    env.remove("PYTHONPATH");
-    // 把服务端配置传给脚本（Key 只通过环境变量传，不会出现在命令行/日志里）
-    env.insert(QStringLiteral("FM_AI_PROVIDER"), m_ai.isApi() ? QStringLiteral("api")
-                                                             : QStringLiteral("ollama"));
-    env.insert(QStringLiteral("FM_AI_TEXT_MODEL"), m_ai.textModel());
-    env.insert(QStringLiteral("FM_AI_IMAGE_MODEL"), m_ai.imageModel());
-    env.insert(QStringLiteral("FM_AI_TIMEOUT"), QString::number(m_ai.timeoutSec));
-    // 模型加载（冷启动）用独立预算，不占用用户的单文件超时。
-    // 无独显机器加载 7B 模型实测 220 秒，用单文件超时（默认 120/200）必然超时。
-    env.insert(QStringLiteral("FM_AI_LOAD_TIMEOUT"), QString::number(m_ai.loadTimeoutSec));
-    // 模型在内存里保活 30 分钟：打标是一个文件一个进程连续跑的，
-    // 默认 5 分钟保活会在批次中途卸载模型，导致下一个文件又要冷加载。
-    env.insert(QStringLiteral("FM_AI_KEEP_ALIVE"), QStringLiteral("30m"));
-    if (m_ai.isApi()) {
-        env.insert(QStringLiteral("FM_AI_API_BASE"), m_ai.apiBase);
-        env.insert(QStringLiteral("FM_AI_API_KEY"), m_ai.apiKey);
-        if (!m_ai.apiProxy.isEmpty())
-            env.insert(QStringLiteral("FM_AI_API_PROXY"), m_ai.apiProxy);
-    } else {
-        // 本地模式：把 ollama.exe 的绝对路径和模型目录告诉脚本。
-        // 便携包内置的 ollama.exe 不在 PATH 里，脚本要靠这个变量才能自己起服务。
-        const QString sOllama = Utility::resolveOllamaExe();
-        if (!sOllama.isEmpty())
-            env.insert(QStringLiteral("FM_AI_OLLAMA_EXE"), sOllama);
-        const QString sModels = Utility::resolveOllamaModelsDir(m_ai.ollamaModelsDir);
-        if (!sModels.isEmpty())
-            env.insert(QStringLiteral("OLLAMA_MODELS"), sModels);
-    }
+    QProcessEnvironment env = buildAiScriptEnv(m_ai);
 
     // 解释器候选：便携包内置的 Python 优先（离线包要能在一台没装 Python 的机器上直接跑），
     // 其次依次尝试常见解释器名，避免环境里只有 python3 / py 时静默跳过。

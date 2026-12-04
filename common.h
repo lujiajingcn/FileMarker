@@ -99,4 +99,19 @@ QList<AiModelGroup> buildAiModelGroups(const QStringList &qLFiles,
                                         const QString &sImageModel,
                                         QStringList *qLSkipped);
 
+/**
+ * 解析脚本 --warmup 的输出，判断预热是否真的成功。
+ *
+ * 为什么需要单独一个函数：**不能只看进程退出码**。
+ * 脚本预热失败时（比如服务端加载超时）依然输出
+ * {"ok": false, "model": ..., "error": ...} 并以 0 退出 ——
+ * 只看退出码会把「预热失败」当成「预热成功」，
+ * 界面上就会出现「{"ok": false...}」后面紧跟「模型已就绪」的矛盾输出。
+ *
+ * @param sOutput  脚本 stdout+stderr 的合并内容（可能混着别的行）
+ * @param psError  非空时，失败原因写进去（脚本给的原始错误信息）
+ * @return true = 预热成功
+ */
+bool parseAiWarmupResult(const QString &sOutput, QString *psError);
+
 #endif // COMMON_H

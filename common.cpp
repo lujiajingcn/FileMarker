@@ -1,7 +1,11 @@
 #include "common.h"
 
 #include <QFileInfo>
+#include <QJsonDocument>
+#include <QJsonObject>
+#include <QJsonParseError>
 #include <QObject>
+#include <QRegularExpression>
 
 QString g_sAppDir;
 
@@ -65,4 +69,39 @@ QList<AiModelGroup> buildAiModelGroups(const QStringList &qLFiles,
     if (!gImage.qLFiles.isEmpty())
         groups << gImage;
     return groups;
+}
+
+bool parseAiWarmupResult(const QString &sOutput, QString *psError)
+{
+    // 脚本输出里可能混着别的行（stderr 的日志等），
+    // 找到第一个能解析成 JSON 对象的那行。
+    QJsonObject oResult;
+    const QStringList lstLines = sOutput.split(QRegularExpression(QStringLiteral("[\r\n]+")),
+                                              Qt::SkipEmptyParts);
+    for (const QString &sLine : lstLines) {
+        const QString sTrim = sLine.trimmed();
+        if (!sTrim.startsWith(QLatin1Char('{')))
+            continue;
+        QJsonParseError err;
+        const QJsonDocument doc = QJsonDocument::fromJson(sTrim.toUtf8(), &err);
+        if (err.error == QJsonParseError::NoError && doc.isObject()) {
+            oResult = doc.object();
+            break;
+        }
+    }
+
+    if (oResult.isEmpty()) {
+        if (psError != nullptr)
+            *psError = QObject::tr("预热没有返回结果（脚本输出：%1）")
+                           .arg(sOutput.trimmed().left(200));
+        return false;
+    }
+    if (!oResult.value(QStringLiteral("ok")).toBool()) {
+        if (psError != nullptr) {
+            const QString sErr = oResult.value(QStringLiteral("error")).toString();
+            *psError = sErr.isEmpty() ? QObject::tr("预热失败（脚本未说明原因）") : sErr;
+        }
+        return false;
+    }
+    return true;
 }
