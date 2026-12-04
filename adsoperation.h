@@ -17,8 +17,13 @@ public:
      ** 限制放在这一层（所有写标签的收口：replaceTags / appendTags），
      ** 而不是分散在各个界面上 —— 手动编辑、批量添加、AI 打标、
      ** 标签库改名同步等路径都会经过这里，不会出现「某个入口能绕过」的情况。
+     **
+     ** 用 constexpr 而不是 const int：C++17 起静态 constexpr 成员是隐式 inline 的，
+     ** 类内定义即完整定义，不需要类外再写一次。
+     ** （写成 static const int 时，qMax(MAX_TAGS_PER_FILE, n) 这类按引用取用
+     **   会构成 odr-use，链接期报 undefined reference。）
      **/
-    static const int MAX_TAGS_PER_FILE = 5;
+    static constexpr int MAX_TAGS_PER_FILE = 5;
 
     /** 还能再添加多少个标签（已有 n 个时返回 MAX_TAGS_PER_FILE - n，最小为 0） */
     static int remainingTagCount(const QString &filePath);
