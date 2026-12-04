@@ -148,7 +148,14 @@ bool ThreadAIPrepare::runTool(const QString &sProgram, const QStringList &args, 
 
     QElapsedTimer timer;
     timer.start();
-    bool bReportedTick = false;
+    // 心跳提示的下一次触发时刻（毫秒）。每 30 秒报一次「已等待 N 秒」，
+    // 让用户知道进程还在跑、已经跑了多久。
+    //
+    // ⚠️ 之前这里用的是 bool bReportedTick（只报一次）：
+    // 30 秒时提示「已等待 30 秒」后就再也不更新了，用户看到的秒数永远停在 30，
+    // 而实际可能已经跑了 10 分钟 —— 看起来像卡死。
+    // 冷加载 7B 模型要 200~300 秒，这种「数字不动」最容易让人误判为程序挂了。
+    int nNextTickMs = 30000;
     while (proc.state() != QProcess::NotRunning) {
         if (m_bStop) {
             proc.kill();
@@ -175,10 +182,19 @@ bool ThreadAIPrepare::runTool(const QString &sProgram, const QStringList &args, 
             log(*psError);
             return false;
         }
-        // 大文件下载时每 30 秒提示一次"还在跑"，避免界面看起来卡死
-        if (!bReportedTick && timer.elapsed() > 30000) {
-            bReportedTick = true;
-            log(tr("……仍在进行，已等待 %1 秒").arg(timer.elapsed() / 1000));
+        // 大文件下载 / 模型冷加载时每 30 秒提示一次「已等待 N 秒」，
+        // 避免界面看起来卡死。N 要随时间递增，否则用户会以为程序挂住了。
+        // 同时给出「还有多久会超时」—— 冷加载 7B 模型要 200~300 秒，
+        // 用户最想知道的是「还要等多久 / 会不会超时」，不是干等。
+        if (timer.elapsed() >= nNextTickMs) {
+            nNextTickMs += 30000;
+            QString sMsg = tr("……仍在进行，已等待 %1 秒").arg(timer.elapsed() / 1000);
+            if (nTimeoutMs > 0) {
+                const int nLeft = (nTimeoutMs - timer.elapsed()) / 1000;
+                if (nLeft > 0)
+                    sMsg += tr("（若模型尚未就绪，将在 %1 秒后超时）").arg(nLeft);
+            }
+            log(sMsg);
         }
     }
 
@@ -557,8 +573,9 @@ bool ThreadAIPrepare::stepOllamaServe(const QString &sOllama, QString *psError)
             log(tr("提示：当前 Ollama 服务不是本程序启动的，"
                    "其加载超时仍是默认的 5 分钟。"));
             log(tr("若模型加载失败（提示 timed out waiting for llama runner to start），"
-                   "请退出 Ollama 托盘程序后重新打标，让本程序用 %1 秒的加载超时启动它。")
-                    .arg(nNeed));
+                   "请打开【文件 → AI 打标设置…】点【重启 Ollama 服务】，"
+                   "让本程序用 %1 秒的加载超时重新启动它，然后再次打标。")
+                .arg(nNeed));
         }
         log(tr("Ollama 服务已在运行"));
         return true;
@@ -676,6 +693,14 @@ bool ThreadAIPrepare::stepWarmup(const QString &sPython, QString *psError)
             }
             // 预热失败不阻断打标：模型仍会在首次请求时由 Ollama 自行加载
             log(tr("模型 %1 预热失败（%2）；首次打标可能较慢").arg(sModel, sWarmError));
+            // 预热失败最常见的原因是「服务端加载超时」（默认 5 分钟不够冷加载 7B）。
+            // 这时打标阶段会重复同样的等待，必须给一条可执行的对策，
+            // 否则用户只能看着每个文件一个个超时。
+            if (sWarmError.contains(QStringLiteral("timed out waiting"))
+                || sWarmError.contains(QStringLiteral("HTTP 500"))) {
+                log(tr("提示：这通常是 Ollama 服务的加载超时不够（默认 5 分钟）。"
+                       "请打开【文件 → AI 打标设置…】点【重启 Ollama 服务】后再打标。"));
+            }
         }
     }
     return true;
