@@ -51,17 +51,33 @@ void ThreadAddTagByAI::stopThread()
 }
 
 namespace {
-/** 和脚本 extract_text() 支持的类型保持一致；其余类型不启动 Python，直接跳过。 */
-bool isAiSupportedFile(const QString &sPath)
+/** Python 解释器候选：便携包内置的优先（离线包要能在一台没装 Python 的机器上直接跑），
+ *  其次依次尝试常见解释器名，避免环境里只有 python3 / py 时静默跳过。 */
+QStringList pythonInterpreterCandidates()
 {
-    static const QStringList exts = {
-        QStringLiteral("txt"), QStringLiteral("csv"), QStringLiteral("json"),
-        QStringLiteral("xml"), QStringLiteral("log"), QStringLiteral("md"),
-        QStringLiteral("pdf"), QStringLiteral("docx"),
-        QStringLiteral("png"), QStringLiteral("jpg"), QStringLiteral("jpeg"),
-    };
-    const QString sSuffix = QFileInfo(sPath).suffix().toLower();
-    return exts.contains(sSuffix);
+    QStringList interpreters;
+    const QString sPortablePy = Utility::portablePythonExe();
+    if (!sPortablePy.isEmpty())
+        interpreters << sPortablePy;
+    interpreters << QStringLiteral("python") << QStringLiteral("python3") << QStringLiteral("py");
+    return interpreters;
+}
+
+/** 找出可用的 Python 解释器：便携包内置的优先，其次常见解释器名。 */
+QString findPythonInterpreter()
+{
+    for (const QString &sCand : pythonInterpreterCandidates()) {
+        QProcess proc;
+        proc.start(sCand, QStringList() << QStringLiteral("-c")
+                                       << QStringLiteral("print(1)"));
+        if (proc.waitForStarted(3000)) {
+            proc.waitForFinished(3000);
+            if (proc.exitCode() == 0)
+                return sCand;
+        }
+        proc.close();
+    }
+    return QString();
 }
 }   // namespace
 
@@ -138,6 +154,17 @@ void ThreadAddTagByAI::run()
 
     // 用户明确选中了文件：只处理这些文件，不再顺手把整个文件夹扫一遍
     if (!m_files.isEmpty()) {
+        // 本地 Ollama：按模型分组处理（先文本、再图片），见 processGroupedByModel()
+        if (!m_ai.isApi()) {
+            processGroupedByModel();
+            if (m_unprocessed > 0) {
+                emit sendProcessInfo(tr("已提前停止，剩余 %1 个文件未处理").arg(m_unprocessed));
+            }
+            reportFileResults();
+            emit sendFinish(m_succeeded, m_failed, m_skipped, m_firstError, m_unprocessed);
+            return;
+        }
+        // 云端 API：保持原始顺序（远程调用无需加载模型）
         auto markUnprocessed = [this](int nFrom) {
             m_unprocessed = m_files.size() - nFrom;
             for (int j = nFrom; j < m_files.size(); ++j)
@@ -167,6 +194,17 @@ void ThreadAddTagByAI::run()
         return;
     }
 
+    // 本地 Ollama：按模型分组处理（先文本、再图片）。
+    // 文本模型和视觉模型是两个不同模型，每个冷加载要 200~300 秒；
+    // 按文件清单顺序混着来会让模型在两组之间反复切换、反复冷加载。
+    if (!m_ai.isApi()) {
+        processGroupedByModel();
+        reportFileResults();
+        emit sendFinish(m_succeeded, m_failed, m_skipped, m_firstError);
+        return;
+    }
+
+    // 云端 API：按原始顺序处理（远程调用不需要加载模型）
     for (QString selDir : m_dirs) {
         // 已请求停止时，不再继续遍历其余目录。
         if (TraverseDirectory::isStopped())
@@ -180,6 +218,168 @@ void ThreadAddTagByAI::run()
 
     reportFileResults();
     emit sendFinish(m_succeeded, m_failed, m_skipped, m_firstError);
+}
+
+/**
+ * 按「用哪个模型」把文件分组，逐组处理（本地 Ollama 模式）。
+ *
+ * 背景：本地 Ollama 的文本模型与视觉模型是两个不同的模型，
+ * 每个冷加载实测 200~300 秒；本机 16GB 也装不下两个 7B 模型同时驻留。
+ * 若按文件清单顺序混着处理（文本→图片→文本→图片），模型会在两组之间
+ * 反复切换 —— 每次切换都可能触发一次冷加载，整批打标时间成倍增加。
+ *
+ * 分组后：先把文本模型能处理的文件一次处理完（模型只加载一次），
+ * 再处理图片（视觉模型只加载一次）。
+ *
+ * 实现要点：
+ *  - 遍历一遍收集两组（而不是遍历三遍），内存占用 = 文件路径总量；
+ *  - 不支持 AI 打标的类型在收集阶段就跳过并计数，只算一次；
+ *  - 切换模型前卸载上一个模型，释放内存给下一个（本机内存吃紧时必需）。
+ */
+void ThreadAddTagByAI::processGroupedByModel()
+{
+    // ---- 阶段一：收集待处理文件 ----
+    QStringList qLAll;
+    if (!m_files.isEmpty()) {
+        // 用户明确选中了文件：只处理这些文件
+        qLAll = m_files;
+    } else {
+        for (const QString &selDir : m_dirs) {
+            if (TraverseDirectory::isStopped())
+                break;
+            TraverseDirectory::traverseDirectory(
+                selDir, [&qLAll](const QFileInfo &info) {
+                    if (!info.isDir())
+                        qLAll << info.filePath();
+                    return true;
+                }, true);
+        }
+    }
+
+    // ---- 阶段二：按模型分组（先文本、后图片）----
+    const QString sTextModel = m_ai.textModel();
+    const QString sImageModel = m_ai.imageModel();
+    QStringList qLSkipped;
+    const QList<AiModelGroup> groups = buildAiModelGroups(qLAll, sTextModel, sImageModel,
+                                                          &qLSkipped);
+
+    // 不支持的类型（mp4/mobi/epub/zip…）不启动 Python：
+    // 以前每个都白跑一次进程，脚本对非图片返回空标签还被算成"成功"，成功率虚高。
+    for (const QString &sFile : qLSkipped) {
+        ++m_skipped;
+        ++m_done;
+        emit sendProcessInfo(QString("%1      跳过：不支持 AI 打标的文件类型").arg(sFile));
+        m_qLSkipped << sFile;
+        emit sendAIProgress(m_done);
+    }
+
+    if (groups.isEmpty())
+        return;   // 没有可打标的文件（可能全是不支持的类型）
+
+    // ---- 阶段三：逐组处理 ----
+    for (int gi = 0; gi < groups.size(); ++gi) {
+        const AiModelGroup &g = groups.at(gi);
+        // 每组开始前说明在用哪个模型 —— 文件顺序与清单不同时，
+        // 用户需要知道这是有意分组，不是出错了。
+        emit sendProcessInfo(tr("正在处理%1（%2 个，使用模型 %3）…")
+                                 .arg(g.sLabel).arg(g.qLFiles.size()).arg(g.sModel));
+
+        if (!processFileList(g.qLFiles, g.sLabel)) {
+            // 本组剩余的已由 processFileList 记入「未处理」；
+            // 后面的组一个都没处理，全部记为未处理。
+            for (int gj = gi + 1; gj < groups.size(); ++gj) {
+                for (const QString &sFile : groups.at(gj).qLFiles)
+                    m_qLUnprocessed << QStringLiteral("[未处理] ") + sFile;
+                m_unprocessed += groups.at(gj).qLFiles.size();
+            }
+            return;
+        }
+
+        // 本组处理完，卸载它的模型，把内存让给下一个模型。
+        // 本机 16GB 装不下两个 7B 模型同时驻留（实测视觉模型驻留时
+        // 文本模型加载会卡到服务端超时），所以切换前必须卸载。
+        const bool bHasNext = (gi + 1 < groups.size());
+        if (bHasNext && !g.sModel.isEmpty()
+            && g.sModel != groups.at(gi + 1).sModel) {
+            releaseOllamaModel(g.sModel);
+        }
+    }
+}
+
+/**
+ * 处理一组文件。
+ * 返回 false 表示应提前停止（用户停止、或连续失败且一个都没成功）；
+ * 此时本组剩余的文件已经记进「未处理」清单。
+ */
+bool ThreadAddTagByAI::processFileList(const QStringList &qLFiles, const QString &sGroupLabel)
+{
+    Q_UNUSED(sGroupLabel);
+    for (int i = 0; i < qLFiles.size(); ++i) {
+        if (TraverseDirectory::isStopped()) {
+            // 用户停止：本组剩下的全部记为未处理
+            for (int j = i; j < qLFiles.size(); ++j)
+                m_qLUnprocessed << QStringLiteral("[未处理] ") + qLFiles.at(j);
+            m_unprocessed += qLFiles.size() - i;
+            return false;
+        }
+        emit sendProcessInfo(qLFiles.at(i));
+        if (!addTag(QFileInfo(qLFiles.at(i)))) {
+            // addTag 返回 false = 解释器都没了，后面不用试了
+            m_qLUnprocessed << QStringLiteral("[未处理] ") + qLFiles.at(i);
+            for (int j = i + 1; j < qLFiles.size(); ++j)
+                m_qLUnprocessed << QStringLiteral("[未处理] ") + qLFiles.at(j);
+            m_unprocessed += qLFiles.size() - i;
+            return false;
+        }
+        if (m_succeeded == 0 && m_failed >= 3) {
+            // 连续失败且一个都没成功（典型：Python 没装、依赖缺失），
+            // 再挨个试剩下的文件没有意义
+            m_qLUnprocessed << QStringLiteral("[未处理] ") + qLFiles.at(i);
+            for (int j = i + 1; j < qLFiles.size(); ++j)
+                m_qLUnprocessed << QStringLiteral("[未处理] ") + qLFiles.at(j);
+            m_unprocessed += qLFiles.size() - i;
+            return false;
+        }
+    }
+    return true;
+}
+
+/**
+ * 卸载本地模型，释放它占的内存。
+ * 切换到下一个模型前调用 —— 本机装不下两个 7B 模型时，
+ * 上一个不卸掉，新模型会因为内存不足加载失败
+ * （服务端报的是含糊的 "timed out waiting for llama runner to start"）。
+ */
+void ThreadAddTagByAI::releaseOllamaModel(const QString &sModel)
+{
+    if (sModel.isEmpty())
+        return;
+    const QString sScript = Utility::aiScriptPath();
+    if (sScript.isEmpty())
+        return;
+    const QString sPython = findPythonInterpreter();
+    if (sPython.isEmpty())
+        return;
+
+    emit sendProcessInfo(tr("正在卸载模型 %1，释放内存给下一个模型…").arg(sModel));
+
+    QProcessEnvironment env = QProcessEnvironment::systemEnvironment();
+    env.remove("PYTHONHOME");
+    env.remove("PYTHONPATH");
+    env.insert(QStringLiteral("FM_AI_PROVIDER"), QStringLiteral("ollama"));
+    env.insert(QStringLiteral("FM_AI_OLLAMA_EXE"), Utility::resolveOllamaExe());
+    const QString sModels = Utility::resolveOllamaModelsDir(m_ai.ollamaModelsDir);
+    if (!sModels.isEmpty())
+        env.insert(QStringLiteral("OLLAMA_MODELS"), sModels);
+
+    QProcess proc;
+    proc.setProcessEnvironment(env);
+    proc.start(sPython, QStringList() << sScript << QStringLiteral("--release") << sModel);
+    if (!proc.waitForStarted(5000))
+        return;
+    // 卸载很快（就是让服务端把模型踢出内存），给 30 秒足够
+    if (!proc.waitForFinished(30000))
+        proc.kill();
 }
 
 void ThreadAddTagByAI::reportFileResults()
@@ -247,7 +447,7 @@ bool ThreadAddTagByAI::addTag(const QFileInfo& info)
     // 上报"当前正在处理的文件"：状态栏那行放不下完整路径，
     // 进度窗口用它显示全路径（可复制）。
     emit sendCurrentFile(filePath);
-    if (!isAiSupportedFile(filePath)) {
+    if (classifyAiFile(filePath) == AiGroupUnsupported) {
         // 不支持的类型（mp4/mobi/epub/zip…）不启动 Python：以前每个都白跑一次进程，
         // 脚本对非图片返回空标签还被算成"成功"，成功率虚高。
         ++m_skipped;
@@ -324,11 +524,7 @@ bool ThreadAddTagByAI::addTag(const QFileInfo& info)
 
     // 解释器候选：便携包内置的 Python 优先（离线包要能在一台没装 Python 的机器上直接跑），
     // 其次依次尝试常见解释器名，避免环境里只有 python3 / py 时静默跳过。
-    QStringList interpreters;
-    const QString sPortablePy = Utility::portablePythonExe();
-    if (!sPortablePy.isEmpty())
-        interpreters << sPortablePy;
-    interpreters << QStringLiteral("python") << QStringLiteral("python3") << QStringLiteral("py");
+    const QStringList interpreters = pythonInterpreterCandidates();
     QProcess proc;
     proc.setProcessEnvironment(env);
 

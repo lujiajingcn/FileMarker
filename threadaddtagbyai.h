@@ -46,6 +46,26 @@ protected:
 
     bool addTag(const QFileInfo& info);
 
+    /**
+     ** 按「用哪个模型」把文件分组，本地 Ollama 模式下逐组处理。
+     **
+     ** 为什么分组：本地 Ollama 的文本模型和视觉模型是两个不同的模型，
+     ** 每个冷加载要 200~300 秒；本机 16GB 也装不下两个 7B 模型同时驻留。
+     ** 若按文件清单顺序混着来（文本→图片→文本→图片），
+     ** 模型会在两组之间反复切换，每次都要重新冷加载。
+     ** 分组后每个模型只加载一次，把该模型能处理的文件一次处理完。
+     **
+     ** 云端 API 模式不分组 —— 那是远程调用，不需要加载模型，
+     ** 保持用户预期的原始顺序即可。
+     **/
+    void processGroupedByModel();
+
+    /** 处理一组文件；返回 false 表示应提前停止（剩余文件已记入「未处理」）。 */
+    bool processFileList(const QStringList &qLFiles, const QString &sGroupLabel);
+
+    /** 卸载某个本地模型，释放它占的内存（切换到下一个模型前调用）。 */
+    void releaseOllamaModel(const QString &sModel);
+
     /** 把图片缩放/压缩成临时 jpg（云端 API 与本地 Ollama 共用），失败返回空。 */
     QString makeModelImageCopy(const QString &sFilePath, QString *psError);
 

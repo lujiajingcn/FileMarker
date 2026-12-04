@@ -263,6 +263,29 @@ def is_model_loaded(model, url=OLLAMA_URL):
         return False
 
 
+def release_model(model, url=OLLAMA_URL):
+    """把模型从 Ollama 内存里卸载掉，释放它占的内存。
+
+    为什么需要：C++ 端按「先处理完文本模型的全部文件，再处理视觉模型」
+    分组处理（本机 16GB 装不下两个 7B 模型同时驻留时尤其重要）。
+    切换模型时如果上一个还占着内存，新模型可能因为内存不足加载失败 ——
+    表现为服务端一句含糊的 "timed out waiting for llama runner to start"。
+
+    Ollama 卸载模型的方式是给它 keep_alive=0 的生成请求：
+    服务端会立刻把该模型从内存里踢掉（不真的做推理）。
+    """
+    if not model:
+        return False
+    try:
+        r = requests.post(f"{url}/api/generate",
+                          json={"model": model, "prompt": "", "stream": False,
+                                "keep_alive": 0},
+                          timeout=(5, 30), proxies=NO_PROXY_LOCAL)
+        return r.status_code == 200
+    except Exception:
+        return False
+
+
 def _avail_mem_gb():
     """返回本机可用物理内存（GB）；取不到返回 None。
 
@@ -736,6 +759,20 @@ def main():
                 print(json.dumps({"ok": False, "error": "缺少要预热 Ollama 的模型名"}))
                 return
             print(json.dumps(warmup_model(model)))
+            return
+
+        if len(sys.argv) >= 2 and sys.argv[1] == "--release":
+            # 卸载模型，释放它占的内存。
+            # C++ 端按模型分组处理时，在切换到下一个模型前调用它 ——
+            # 本机 16GB 装不下两个 7B 模型时，上一个不卸掉，
+            # 新模型会因内存不足加载失败（报错文案是含糊的「加载超时」）。
+            model = sys.argv[2] if len(sys.argv) >= 3 else ""
+            if not model:
+                print(json.dumps({"ok": False, "error": "缺少要卸载的 Ollama 模型名"}))
+                return
+            bReleased = release_model(model)
+            print(json.dumps({"ok": bReleased, "model": model,
+                              "released": bReleased}))
             return
 
         if len(sys.argv) < 2:

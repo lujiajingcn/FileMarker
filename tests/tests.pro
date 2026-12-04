@@ -38,6 +38,7 @@ SOURCES += \
     tst_utility.cpp \
     tst_tagexport.cpp \
     tst_dirprogress.cpp \
+    tst_aimodelgroup.cpp \
     ../adsoperation.cpp \
     ../xmloperation.cpp \
     ../searchmatch.cpp \
@@ -55,4 +56,5 @@ HEADERS += \
     tst_utility.h \
     tst_tagexport.h \
     tst_dirprogress.h \
+    tst_aimodelgroup.h \
     ../adsoperation.h

@@ -2,6 +2,8 @@
 #define COMMON_H
 
 #include <QString>
+#include <QStringList>
+#include <QList>
 
 #define ADS_TAIL ":$DATA"
 
@@ -57,5 +59,44 @@ extern QString g_sAppDir;
 #define GRID_SIZE (ICON_SIZE + THUMB_GRID_HMARGIN)  // 缩略图模式的默认格子宽度（高度见 THUMB_GRID_VMARGIN）
 
 typedef QMap<QString, QStringList> FILE_TAGS;   // 文件和该文件的标签
+
+// ============================================================
+// AI 打标：按「用哪个模型」分组
+// ============================================================
+/** 一个模型分组：本地 Ollama 的文本模型与视觉模型是两个不同模型，
+ *  每个冷加载实测 200~300 秒，且本机 16GB 装不下两个 7B 模型同时驻留。
+ *  按文件清单顺序混着处理会让模型在两组之间反复切换、反复冷加载。 */
+struct AiModelGroup
+{
+    QString     sLabel;      // 显示用分组名（"文本类文件" / "图片文件"）
+    QString     sModel;      // 该组用的模型名
+    QStringList qLFiles;     // 该组的文件（保持原始相对顺序）
+};
+
+/** AI 打标支持的文件类型分类 */
+enum AiFileGroup {
+    AiGroupUnsupported = 0,  // 不支持 AI 打标（mp4/mobi/epub/zip…）
+    AiGroupText = 1,         // 文本类：txt/csv/json/xml/log/md/pdf/docx
+    AiGroupImage = 2         // 图片类：png/jpg/jpeg
+};
+
+/** 判断文件属于哪一组（与脚本 file_kind() 的分类保持一致）。 */
+AiFileGroup classifyAiFile(const QString &sFilePath);
+
+/**
+ * 把文件按「用哪个模型」分组，返回按处理顺序排列的分组列表。
+ *
+ * 顺序固定为：先文本组、后图片组 —— 每个模型只冷加载一次，
+ * 把该模型能处理的文件一次处理完，再切换到下一个模型。
+ *
+ * @param qLFiles    待处理的文件清单
+ * @param sTextModel 文本模型名（写入第一组的 sModel）
+ * @param sImageModel视觉模型名（写入第二组的 sModel）
+ * @param qLSkipped  出参：不支持 AI 打标的文件（调用方负责计数与提示）
+ */
+QList<AiModelGroup> buildAiModelGroups(const QStringList &qLFiles,
+                                        const QString &sTextModel,
+                                        const QString &sImageModel,
+                                        QStringList *qLSkipped);
 
 #endif // COMMON_H

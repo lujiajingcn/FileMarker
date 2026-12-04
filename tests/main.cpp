@@ -7,9 +7,10 @@
 #include "tst_utility.h"
 #include "tst_tagexport.h"
 #include "tst_dirprogress.h"
+#include "tst_aimodelgroup.h"
 
 /**
- * 一个可执行文件里跑三组测试。
+ * 一个可执行文件里跑多组测试。
  * 每组用独立的 QTest::qExec，任何一组失败都会让进程返回非 0。
  */
 int main(int argc, char *argv[])
@@ -39,6 +40,10 @@ int main(int argc, char *argv[])
     }
     {
         TstDirProgress tc;
+        nFailed += QTest::qExec(&tc, argc, argv);
+    }
+    {
+        TstAiModelGroup tc;
         nFailed += QTest::qExec(&tc, argc, argv);
     }
     return nFailed;
