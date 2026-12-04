@@ -16,6 +16,12 @@ PDF_EXTS = (".pdf",)
 DOCX_EXTS = (".docx",)
 IMAGE_EXTS = (".png", ".jpg", ".jpeg")
 
+# 每个文件最多 5 个标签。
+# 必须与 C++ 端 ADSOperation::MAX_TAGS_PER_FILE 一致 ——
+# C++ 端在 appendTags/replaceTags 里是硬限制（超了拒绝写入并提示用户），
+# Python 端先裁到同样的数量，模型多给标签时不会导致整个文件打标失败。
+MAX_TAGS_PER_FILE = 5
+
 # ---- 服务端配置（由 C++ 端通过环境变量传入）----
 # FM_AI_PROVIDER = ollama（本机 Ollama，默认）| api（任意 OpenAI 兼容接口）
 PROVIDER = (os.environ.get("FM_AI_PROVIDER") or "ollama").strip().lower()
@@ -106,7 +112,10 @@ def clean_tags(tags):
             continue
         if tag not in result:
             result.append(tag)
-    return result[:8]
+    # 每个文件最多 5 个标签 —— 与 C++ 端 ADSOperation::MAX_TAGS_PER_FILE 保持一致。
+    # C++ 端在 appendTags/replaceTags 里是硬限制（超了直接拒绝写入），
+    # 这里先裁到同样的数量，避免模型多给了标签导致整个文件打标失败。
+    return result[:MAX_TAGS_PER_FILE]
 
 
 def split_model_tags(full_resp):

@@ -897,15 +897,28 @@ void FormPageFiles::applyLabelsToFiles(const QStringList &qLLabels, const QStrin
     refreshAfterTagChange(qLTargets);
 
     if (!qLFailedPaths.isEmpty()) {
-        QStringList qLReadOnly, qLOther;
+        QStringList qLReadOnly, qLOther, qLTooMany;
         for (const QString &sPath : qLFailedPaths) {
-            (ADSOperation::isFileReadOnly(sPath) ? qLReadOnly : qLOther)
-                << QFileInfo(sPath).fileName();
+            if (ADSOperation::isFileReadOnly(sPath)) {
+                qLReadOnly << QFileInfo(sPath).fileName();
+            } else if (ADSOperation::wouldExceedLimit(sPath, qLLabels.count())) {
+                qLTooMany << QFileInfo(sPath).fileName();
+            } else {
+                qLOther << QFileInfo(sPath).fileName();
+            }
         }
         QStringList qLMsg;
         if (!qLReadOnly.isEmpty()) {
             qLMsg << tr("以下 %1 个文件是只读的，无法写入标签。\n请先取消文件的「只读」属性后重试：\n%2")
                          .arg(qLReadOnly.size()).arg(qLReadOnly.mid(0, 8).join(QStringLiteral("\n")));
+        }
+        if (!qLTooMany.isEmpty()) {
+            qLMsg << tr("以下 %1 个文件的标签数量已达上限，未能添加：\n%2\n"
+                        "（每个文件最多 %3 个标签；老文件如果本来就超过这个数，"
+                        "需要先删掉多余的标签才能继续添加）")
+                         .arg(qLTooMany.size())
+                         .arg(qLTooMany.mid(0, 8).join(QStringLiteral("\n")))
+                         .arg(ADSOperation::MAX_TAGS_PER_FILE);
         }
         if (!qLOther.isEmpty()) {
             qLMsg << tr("以下 %1 个文件没能写入标签（被占用或权限不足）：\n%2")

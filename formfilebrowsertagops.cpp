@@ -439,16 +439,30 @@ void FormFileBrowser::onActionAddLabelsTriggered()
     if (!bAllOk) {
         // 失败原因分开说：只读文件不是"被占用"，要让用户知道去取消只读属性。
         // （程序不会去改用户文件的属性。）
-        QStringList qLReadOnly, qLOther;
+        // 数量超上限也要单独说 —— 否则用户会以为是磁盘/权限问题。
+        QStringList qLReadOnly, qLOther, qLTooMany;
         for (const QString &sPath : qLFailedPaths) {
-            (ADSOperation::isFileReadOnly(sPath) ? qLReadOnly : qLOther)
-                << QFileInfo(sPath).fileName();
+            if (ADSOperation::isFileReadOnly(sPath)) {
+                qLReadOnly << QFileInfo(sPath).fileName();
+            } else if (ADSOperation::wouldExceedLimit(sPath, m_selectedLabels.count())) {
+                qLTooMany << QFileInfo(sPath).fileName();
+            } else {
+                qLOther << QFileInfo(sPath).fileName();
+            }
         }
         QStringList qLMsg;
         if (!qLReadOnly.isEmpty()) {
             qLMsg << tr("以下 %1 个文件是只读的，无法写入标签。\n请先取消文件的「只读」属性后重试：\n%2")
                          .arg(qLReadOnly.size())
                          .arg(qLReadOnly.mid(0, 8).join(QStringLiteral("\n")));
+        }
+        if (!qLTooMany.isEmpty()) {
+            qLMsg << tr("以下 %1 个文件的标签数量已达上限，未能添加：\n%2\n"
+                        "（每个文件最多 %3 个标签；老文件如果本来就超过这个数，"
+                        "需要先删掉多余的标签才能继续添加）")
+                         .arg(qLTooMany.size())
+                         .arg(qLTooMany.mid(0, 8).join(QStringLiteral("\n")))
+                         .arg(ADSOperation::MAX_TAGS_PER_FILE);
         }
         if (!qLOther.isEmpty()) {
             qLMsg << tr("以下 %1 个文件的标签未能写入（被占用、权限不足或磁盘空间不足）：\n%2")
@@ -585,6 +599,21 @@ void FormFileBrowser::onRecvLabels(const QString &sFilePath, const QString &sLab
                              tr("输入的标签名都不合法（不能用 : / \\ * ? \" < > | 和分隔符），"
                                 "未做任何修改。\n\n原始输入：%1")
                                  .arg(sLabels.trimmed()));
+        return;
+    }
+
+    // 数量上限：每个文件最多 MAX_TAGS_PER_FILE 个标签。
+    // 提前拦下并说清楚 —— 否则用户只会看到笼统的「保存标签失败」。
+    // 与底层 replaceTags 同一语义：只拦「比原来更多」，
+    // 老文件（老版本允许 8 个）已超上限时仍可编辑、删减。
+    const int nOldCount = qLExisting.count();
+    const int nLimit = qMax(ADSOperation::MAX_TAGS_PER_FILE, nOldCount);
+    if (qLLabels.count() > nLimit) {
+        QMessageBox::warning(this, tr("标签数量超限"),
+                             tr("每个文件最多 %1 个标签，当前输入了 %2 个。\n\n"
+                                "未做任何修改。请删掉多余的标签后重试。")
+                                 .arg(nLimit)
+                                 .arg(qLLabels.count()));
         return;
     }
 

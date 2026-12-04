@@ -451,6 +451,30 @@ QStringList ADSOperation::listADSTagsInOrder(const QString &filePath)
     return result;
 }
 
+// 还能再添加多少个标签：已有 n 个时返回 MAX_TAGS_PER_FILE - n，最小为 0。
+// 给界面用 —— 达到上限时提前禁用「添加标签」并给出提示，
+// 免得用户填完一通才被底层拒绝。
+int ADSOperation::remainingTagCount(const QString &filePath)
+{
+    const int nExisting = listADSTagsInOrder(filePath).count();
+    return qMax(0, MAX_TAGS_PER_FILE - nExisting);
+}
+
+// 判断「给这个文件加这批标签」是否会超出数量上限。
+// 给界面用：提前给出「已达上限，最多 5 个」的具体提示，
+// 而不是让用户填完才被底层拒绝、只看到笼统的「保存失败」。
+bool ADSOperation::wouldExceedLimit(const QString &filePath, int nAddCount)
+{
+    if (nAddCount <= 0)
+        return false;
+    const int nExisting = listADSTagsInOrder(filePath).count();
+    // 与 appendTags 的判定保持一致：上限按 max(上限, 已有数量) ——
+    // 老文件（老版本允许 8 个）已超上限时，追加是「增长」要拦，
+    // 但整体替换不增加数量就得放行。
+    const int nLimit = qMax(MAX_TAGS_PER_FILE, nExisting);
+    return nExisting + nAddCount > nLimit;
+}
+
 // 用给定顺序重写文件的全部标签：先清空，再按顺序写入。
 // 顺序号写进流内容（标签本身不需要内容），供 listADSTagsInOrder() 还原顺序。
 // 写入失败时尽量把操作前的标签恢复回去，并通过返回值让界面提示用户。
@@ -491,6 +515,21 @@ bool ADSOperation::replaceTags(const QString &filePath, const QStringList &tags)
     }
     if (bCollision)
         return false;
+
+    // 数量上限：每个文件最多 MAX_TAGS_PER_FILE 个标签。
+    // 放在净化去重之后 —— 重复的标签不占额度。
+    //
+    // 注意「限制增长、而非限制存量」：老版本允许 8 个标签，
+    // 用户的老文件上可能已经有 6~8 个。这类文件如果被硬性拒绝写入，
+    // 用户连「删掉一个多余的」都做不到（编辑对话框是整体替换）。
+    // 所以上限按 max(上限, 原有数量) 判定 —— 只要不比原来更多就放行，
+    // 逼着用户逐步把存量降到上限以内。
+    const int nLimit = qMax(MAX_TAGS_PER_FILE, oldTags.count());
+    if (newTags.count() > nLimit) {
+        qWarning() << "标签数量超过上限" << nLimit << "个，拒绝写入:" << filePath
+                   << newTags;
+        return false;
+    }
 
     // 备份旧标签及其顺序内容，写入失败时回滚
     QMap<QString, QString> mapOldContents;
@@ -578,6 +617,22 @@ bool ADSOperation::appendTags(const QString &filePath, const QStringList &tags)
     }
     if (bCollision)
         return false;
+
+    // 数量上限：已有标签 + 本次新增不能超过 MAX_TAGS_PER_FILE。
+    // 这里查的是「实际会写入的新标签数」（toAdd 已去重、已排除已存在的），
+    // 所以重复添加同一个标签不会触发上限。
+    //
+    // 与 replaceTags 同一语义「限制增长、不限制存量」：
+    // 老版本允许 8 个标签，老文件上可能已有 6~8 个。
+    // 这类文件追加新标签是「增长」，要拦；但 replaceTags 的整体替换
+    // 只要数量不增加就得放行（否则用户连改个字都做不到）。
+    // 所以这里的判定是「新增后是否超过 max(上限, 已有数量)」。
+    const int nLimit = qMax(MAX_TAGS_PER_FILE, existing.count());
+    if (existing.count() + toAdd.count() > nLimit) {
+        qWarning() << "标签数量超过上限" << nLimit << "个，拒绝追加:" << filePath
+                   << "已有" << existing.count() << "个，本次新增" << toAdd.count() << "个";
+        return false;
+    }
 
     // 兼容旧标签：它们的内容为空，会排在所有带顺序号的标签之后。
     // 如果直接给新标签写 existing.size()，新标签会排到旧标签前面（看起来不是“追加”）。

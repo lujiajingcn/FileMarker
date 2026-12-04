@@ -132,3 +132,135 @@ void TstAdsOperation::replaceTagsWithEmptyListClearsAll()
     QVERIFY(!QFile::exists(sFile + QStringLiteral(":") + QString::fromLatin1(FM_TAG_MARKER)));
 }
 
+// ============ 标签数量上限（每个文件最多 MAX_TAGS_PER_FILE 个）============
+
+// 一次性写入超过上限的标签必须被拒绝，且不能留下半截数据
+void TstAdsOperation::replaceTagsRejectsOverLimit()
+{
+    const QString sFile = makeTempFile("overlimit.txt");
+    QStringList qLTooMany;
+    for (int i = 0; i < ADSOperation::MAX_TAGS_PER_FILE + 1; ++i)
+        qLTooMany << QStringLiteral("标签%1").arg(i);
+
+    QVERIFY(!ADSOperation::replaceTags(sFile, qLTooMany));
+    // 拒绝时不应该写入任何标签（不能是「写了 5 个」）
+    QVERIFY(ADSOperation::listADSTagsInOrder(sFile).isEmpty());
+
+    // 正好等于上限要能写成功
+    const QStringList qLJustRight = qLTooMany.mid(0, ADSOperation::MAX_TAGS_PER_FILE);
+    QVERIFY(ADSOperation::replaceTags(sFile, qLJustRight));
+    QCOMPARE(ADSOperation::listADSTagsInOrder(sFile).size(), ADSOperation::MAX_TAGS_PER_FILE);
+}
+
+// 追加时要把「已有标签 + 新增标签」一起算进上限
+void TstAdsOperation::appendTagsRejectsOverLimit()
+{
+    const QString sFile = makeTempFile("appendlimit.txt");
+    QStringList qLFirst;
+    for (int i = 0; i < ADSOperation::MAX_TAGS_PER_FILE; ++i)
+        qLFirst << QStringLiteral("已有%1").arg(i);
+    QVERIFY(ADSOperation::replaceTags(sFile, qLFirst));
+
+    // 已经到上限，再加一个要被拒绝，且原有标签不能丢
+    QVERIFY(!ADSOperation::appendTags(sFile, QStringList() << QStringLiteral("再多一个")));
+    QCOMPARE(ADSOperation::listADSTagsInOrder(sFile), qLFirst);
+
+    // 追加重复的已有标签不算「新增」，不应触发上限
+    QVERIFY(ADSOperation::appendTags(sFile, QStringList() << qLFirst.first()));
+    QCOMPARE(ADSOperation::listADSTagsInOrder(sFile), qLFirst);
+}
+
+// 上限不能妨碍「减少」标签：删标签、改名都应照常工作
+void TstAdsOperation::limitDoesNotBlockShrinkAndDedup()
+{
+    const QString sFile = makeTempFile("shrink.txt");
+    QStringList qLFull;
+    for (int i = 0; i < ADSOperation::MAX_TAGS_PER_FILE; ++i)
+        qLFull << QStringLiteral("标签%1").arg(i);
+    QVERIFY(ADSOperation::replaceTags(sFile, qLFull));
+
+    // 改名是等量替换，必须允许
+    QVERIFY(ADSOperation::renameTag(sFile, qLFull.first(), QStringLiteral("改名了")));
+    QCOMPARE(ADSOperation::listADSTagsInOrder(sFile).count(), ADSOperation::MAX_TAGS_PER_FILE);
+
+    // 删掉一个后空了额度，可以再补一个
+    QVERIFY(ADSOperation::removeTag(sFile, QStringLiteral("改名了")));
+    QCOMPARE(ADSOperation::listADSTagsInOrder(sFile).count(), ADSOperation::MAX_TAGS_PER_FILE - 1);
+    QVERIFY(ADSOperation::appendTags(sFile, QStringList() << QStringLiteral("补一个")));
+    QCOMPARE(ADSOperation::listADSTagsInOrder(sFile).count(), ADSOperation::MAX_TAGS_PER_FILE);
+}
+
+// remainingTagCount 要反映文件上已有的标签数
+void TstAdsOperation::remainingTagCountReflectsExisting()
+{
+    const QString sFile = makeTempFile("remaining.txt");
+    QCOMPARE(ADSOperation::remainingTagCount(sFile), ADSOperation::MAX_TAGS_PER_FILE);
+
+    QVERIFY(ADSOperation::replaceTags(sFile, QStringList()
+                                               << QStringLiteral("一") << QStringLiteral("二")));
+    QCOMPARE(ADSOperation::remainingTagCount(sFile), ADSOperation::MAX_TAGS_PER_FILE - 2);
+}
+
+// 老版本允许 8 个标签，老文件上可能已经有 6 个。
+// 上限要「限制增长」而不是「限制存量」——否则用户连删减都做不到。
+void TstAdsOperation::limitBlocksGrowthNotStock()
+{
+    const QString sFile = makeTempFile("legacy.txt");
+
+    // 造出「历史数据」：绕过 replaceTags 的上限，直接写 6 个 ADS 流。
+    // （老版本允许 8 个，用户的老文件上就是这种状态。）
+    const int nLegacy = ADSOperation::MAX_TAGS_PER_FILE + 1;
+    for (int i = 0; i < nLegacy; ++i) {
+        QFile f(sFile + QStringLiteral(":") + QStringLiteral("旧标签%1").arg(i));
+        QVERIFY(f.open(QIODevice::WriteOnly));
+        f.write(QString::number(i).toUtf8());   // 顺序号
+        f.close();
+    }
+    QCOMPARE(ADSOperation::listADSTagsInOrder(sFile).count(), nLegacy);
+
+    // 老文件超上限时：不能「再增加」，但必须能「不增加地」整体替换
+    // ——否则用户在编辑框里改个字都保存不了（编辑是整体替换）。
+    QStringList qLSame = ADSOperation::listADSTagsInOrder(sFile);
+    QVERIFY(ADSOperation::replaceTags(sFile, qLSame));      // 数量不变，放行
+    QCOMPARE(ADSOperation::listADSTagsInOrder(sFile).count(), nLegacy);
+
+    // 比原来更多则拒绝
+    qLSame << QStringLiteral("又多一个");
+    QVERIFY(!ADSOperation::replaceTags(sFile, qLSame));
+    QCOMPARE(ADSOperation::listADSTagsInOrder(sFile).count(), nLegacy);
+
+    // 追加也算增长 —— 拒绝，且原有标签一个不少
+    QVERIFY(!ADSOperation::appendTags(sFile, QStringList() << QStringLiteral("再追加")));
+    QCOMPARE(ADSOperation::listADSTagsInOrder(sFile).count(), nLegacy);
+
+    // 删一个（减少）必须放行 —— 用户要靠这个把存量降到上限内
+    const QString sFirst = ADSOperation::listADSTagsInOrder(sFile).first();
+    QVERIFY(ADSOperation::removeTag(sFile, sFirst));
+    QCOMPARE(ADSOperation::listADSTagsInOrder(sFile).count(), nLegacy - 1);
+
+    // 现在有 5 个（正好等于上限），再追加 1 个仍是「增长」-> 拒绝
+    QVERIFY(!ADSOperation::appendTags(sFile, QStringList() << QStringLiteral("补一个")));
+    QCOMPARE(ADSOperation::listADSTagsInOrder(sFile).count(), nLegacy - 1);
+
+    // 再删一个降到 4 个，就能补回来了（补回后仍是 5 个 = 上限）
+    const QString sSecond = ADSOperation::listADSTagsInOrder(sFile).first();
+    QVERIFY(ADSOperation::removeTag(sFile, sSecond));
+    QVERIFY(ADSOperation::appendTags(sFile, QStringList() << QStringLiteral("补一个")));
+    QCOMPARE(ADSOperation::listADSTagsInOrder(sFile).count(), ADSOperation::MAX_TAGS_PER_FILE);
+}
+
+// wouldExceedLimit 用于界面提前拦截，语义要与底层一致
+void TstAdsOperation::wouldExceedLimitDetects()
+{
+    const QString sFile = makeTempFile("wouldexceed.txt");
+    QVERIFY(ADSOperation::replaceTags(sFile, QStringList()
+                                               << QStringLiteral("一") << QStringLiteral("二")));
+
+    // 已有 2 个，上限 5：加 3 个刚好可以
+    QVERIFY(!ADSOperation::wouldExceedLimit(sFile, ADSOperation::MAX_TAGS_PER_FILE - 2));
+    // 加 4 个就超了
+    QVERIFY(ADSOperation::wouldExceedLimit(sFile, ADSOperation::MAX_TAGS_PER_FILE - 1));
+    // 加 0 个不算超
+    QVERIFY(!ADSOperation::wouldExceedLimit(sFile, 0));
+}
+

@@ -430,7 +430,15 @@ bool ThreadAddTagByAI::addTag(const QFileInfo& info)
         const bool bOk = ADSOperation::appendTags(filePath, listTags);
         emit sendTagChanged(filePath);
         if (!bOk) {
-            return recordFailure(filePath, tr("标签写入不完整（已有标签未丢失，请检查占用/权限）"));
+            // 区分「标签数量超上限」和「写入失败」——
+            // 前者是设计上的限制（每个文件最多 5 个），不是磁盘/权限问题，
+            // 给错提示会让用户以为文件坏了。
+            if (ADSOperation::wouldExceedLimit(filePath, listTags.count())) {
+                return recordFailure(filePath,
+                                     tr("标签数量已达上限（每个文件最多 %1 个），"
+                                        "本次 AI 生成的标签未能添加")
+                                         .arg(ADSOperation::MAX_TAGS_PER_FILE));
+            }            return recordFailure(filePath, tr("标签写入不完整（已有标签未丢失，请检查占用/权限）"));
         }
         tags = listTags.join(",");
         if (!tags.isEmpty())

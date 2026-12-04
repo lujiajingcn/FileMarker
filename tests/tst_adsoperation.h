@@ -24,6 +24,14 @@ private slots:
     void emptyFileHasNoTags();
     void replaceTagsWithEmptyListClearsAll();
 
+    // ---- 标签数量上限（每个文件最多 5 个）----
+    void replaceTagsRejectsOverLimit();
+    void appendTagsRejectsOverLimit();
+    void limitDoesNotBlockShrinkAndDedup();
+    void limitBlocksGrowthNotStock();
+    void remainingTagCountReflectsExisting();
+    void wouldExceedLimitDetects();
+
 private:
     /** 在临时目录里建一个空文件，返回绝对路径 */
     QString makeTempFile(const QString &sName);

@@ -11,6 +11,26 @@ class ADSOperation : public QObject
 public:
     ADSOperation();
 
+    /**
+     ** 每个文件最多允许的标签数。
+     **
+     ** 限制放在这一层（所有写标签的收口：replaceTags / appendTags），
+     ** 而不是分散在各个界面上 —— 手动编辑、批量添加、AI 打标、
+     ** 标签库改名同步等路径都会经过这里，不会出现「某个入口能绕过」的情况。
+     **/
+    static const int MAX_TAGS_PER_FILE = 5;
+
+    /** 还能再添加多少个标签（已有 n 个时返回 MAX_TAGS_PER_FILE - n，最小为 0） */
+    static int remainingTagCount(const QString &filePath);
+
+    /**
+     ** 判断「给这个文件加这批标签」是否会超出数量上限。
+     ** 给界面用：提前给出「已达上限，最多 5 个」的具体提示，
+     ** 而不是让用户填完才被底层拒绝、只看到笼统的「保存失败」。
+     ** nAddCount 是本次准备新增的标签数（已去重、已排除文件上已有的）。
+     **/
+    static bool wouldExceedLimit(const QString &filePath, int nAddCount);
+
 public :
     /** 删除本程序写入的全部标签流（保留第三方 ADS / Zone.Identifier），返回是否全部成功 */
     static bool deleteADSFiles(const QString &filePath);
